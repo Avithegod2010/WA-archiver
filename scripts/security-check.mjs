@@ -42,6 +42,10 @@ const LINE_ALLOWLIST = [
   /\b\d{4}-\d{2}-\d{2}/, // dates inside assignment-looking lines
   /KEYSTORE_BASE64|KEYSTORE_ALIAS/,
   /secrets\./, // GitHub Actions expressions
+  // Detector definitions in .gitleaks.toml quote the shapes they look for
+  // (a `regex = ...` line naming a private-key header, for example). Only the
+  // pattern line is exempt - a real key pasted anywhere else is still reported.
+  /^\s*regex\s*=\s*('''|")/,
 ]
 
 const FILE_ALLOWLIST = [
