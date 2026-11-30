@@ -85,9 +85,12 @@ entropy = 3.0
 [[rules]]
 id = "brave-search-api-key"
 description = "Brave Search API key"
-regex = '''\b(BSA[A-Za-z0-9_-]{24,})\b'''
+# `BSA` alone is too weak a prefix — random base64 matches it. Require the key
+# to be assigned to a Brave-shaped name.
+regex = '''(?i)(?:brave[_-]?(?:search[_-]?)?(?:api[_-]?)?key|BRAVE_(?:SEARCH_)?API_KEY)\s*[:=]\s*["']?(BSA[A-Za-z0-9_-]{24,})["']?'''
 secretGroup = 1
 entropy = 3.0
+keywords = ["brave"]
 
 [[rules]]
 id = "serper-api-key"
