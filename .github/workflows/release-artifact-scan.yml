@@ -1,0 +1,94 @@
+name: Release artifact scan
+
+# Verifies that published release artifacts do not carry credentials, private
+# signing material or environment values.
+#
+# APK/AAB/ZIP/JAR assets are unpacked and scanned with the same Gitleaks rules
+# used for source. Binary payloads (dex, .so) are additionally grepped for
+# high-signal credential shapes, because bytecode is opaque to a text scanner.
+#
+# Triggered when a release is published and on demand for an existing tag.
+# To check artifacts before publishing, run locally:
+#   scripts/scan-release-artifacts.sh path/to/app-release.apk
+#
+# Findings are redacted; no report is uploaded anywhere.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to scan (blank = latest release)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-artifact-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GITLEAKS_VERSION: "8.30.1"
+
+jobs:
+  scan:
+    name: Scan release assets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Gitleaks (checksum verified)
+        run: |
+          set -euo pipefail
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "$base/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks_checksums.txt" \
+            "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+
+          expected="$(awk '/gitleaks_'"${GITLEAKS_VERSION}"'_linux_x64\.tar\.gz$/ {print $1}' \
+            "$RUNNER_TEMP/gitleaks_checksums.txt")"
+          actual="$(sha256sum "$RUNNER_TEMP/gitleaks.tar.gz" | awk '{print $1}')"
+          if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+            echo "::error::Gitleaks checksum verification failed"
+            exit 1
+          fi
+
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          chmod +x "$RUNNER_TEMP/gitleaks"
+
+      - name: Download release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/assets"
+          if [ -z "${TAG:-}" ]; then
+            gh release download --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/assets" --pattern '*' \
+              || echo "No release to download; nothing to scan."
+          else
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/assets" --pattern '*' \
+              || echo "Release $TAG has no downloadable assets; nothing to scan."
+          fi
+          ls -la "$RUNNER_TEMP/assets" || true
+
+      - name: Scan assets
+        env:
+          GITLEAKS_BIN: ${{ runner.temp }}/gitleaks
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/assets/*)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No release assets to scan."
+            exit 0
+          fi
+          bash scripts/scan-release-artifacts.sh "${files[@]}"

@@ -1,0 +1,227 @@
+# Gitleaks configuration — Avithegod2010
+#
+# Extends the upstream default rule set and adds rules for the credential
+# families this account actually uses: Telegram bot/MTProto credentials,
+# research-provider API keys, Android signing material, SSH/ADB keys and
+# local-only configuration files.
+#
+# High-signal rules (distinctive prefixes, private key blocks) deliberately
+# carry no `keywords`, so they are evaluated against every file. Keyword
+# pre-filtering is only used where the shape alone is too generic to stand on
+# its own.
+#
+# Reference: https://github.com/gitleaks/gitleaks#configuration
+
+title = "Avithegod2010 secret scanning policy"
+
+[extend]
+# Inherit every rule shipped with the pinned gitleaks release.
+useDefault = true
+
+# ---------------------------------------------------------------------------
+# Telegram
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "telegram-bot-token"
+description = "Telegram Bot API token"
+regex = '''\b\d{8,10}:([A-Za-z0-9_-]{35})\b'''
+secretGroup = 1
+entropy = 3.2
+
+[[rules]]
+id = "telegram-api-hash"
+description = "Telegram MTProto api_hash"
+regex = '''(?i)(?:api_hash|apihash|TELEGRAM_API_HASH)\s*[:=]\s*["']?([a-f0-9]{32})["']?'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["api_hash", "apihash", "telegram_api_hash"]
+
+[[rules]]
+id = "telegram-session-string"
+description = "Telegram (Telethon/Pyrogram) session string"
+regex = '''(?i)(?:session_string|sessionString|TG_SESSION)\s*[:=]\s*["']?(1[A-Za-z0-9+/=_-]{300,})["']?'''
+secretGroup = 1
+
+# ---------------------------------------------------------------------------
+# Research / model provider API keys
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "perplexity-api-key"
+description = "Perplexity API key"
+regex = '''\b(pplx-[A-Za-z0-9]{40,})\b'''
+secretGroup = 1
+entropy = 3.0
+
+[[rules]]
+id = "firecrawl-api-key"
+description = "Firecrawl API key"
+regex = '''\b(fc-[A-Za-z0-9]{32,})\b'''
+secretGroup = 1
+entropy = 3.0
+
+[[rules]]
+id = "exa-api-key"
+description = "Exa API key"
+regex = '''\b(exa_[A-Za-z0-9]{32,})\b'''
+secretGroup = 1
+entropy = 3.0
+
+[[rules]]
+id = "tavily-api-key"
+description = "Tavily API key"
+regex = '''\b(tvly-[A-Za-z0-9]{32,})\b'''
+secretGroup = 1
+entropy = 3.0
+
+[[rules]]
+id = "anthropic-api-key"
+description = "Anthropic API key"
+regex = '''\b(sk-ant-[A-Za-z0-9_-]{80,})\b'''
+secretGroup = 1
+entropy = 3.0
+
+[[rules]]
+id = "brave-search-api-key"
+description = "Brave Search API key"
+regex = '''\b(BSA[A-Za-z0-9_-]{24,})\b'''
+secretGroup = 1
+entropy = 3.0
+
+[[rules]]
+id = "serper-api-key"
+description = "Serper.dev API key"
+regex = '''(?i)(?:serper|SERPER_API_KEY)\s*[:=]\s*["']?([a-f0-9]{40})["']?'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["serper"]
+
+# ---------------------------------------------------------------------------
+# Android signing material
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "android-keystore-password"
+description = "Android keystore/key password literal"
+regex = '''(?i)\b(?:storePassword|keyPassword|keystorePassword)\s*[:=]\s*"([^"\s]{6,})"'''
+secretGroup = 1
+entropy = 2.5
+keywords = ["storepassword", "keypassword", "keystorepassword"]
+
+[[rules]]
+id = "android-keystore-password-properties"
+description = "Android keystore password in a properties file"
+regex = '''(?im)^\s*(?:storePassword|keyPassword|keystorePassword)\s*=\s*([^\s#;]{6,})\s*$'''
+secretGroup = 1
+entropy = 2.5
+path = '''(?i)(?:^|/)[^/]*(?:keystore|signing|release|secrets?)[^/]*\.properties$'''
+keywords = ["storepassword", "keypassword", "keystorepassword"]
+
+[[rules]]
+id = "android-signing-secret-env"
+description = "Android signing secret passed through the environment"
+regex = '''(?i)\b(?:ANDROID_KEYSTORE_PASSWORD|ANDROID_KEY_PASSWORD|SIGNING_STORE_PASSWORD|SIGNING_KEY_PASSWORD)\s*[:=]\s*["']?([^\s"'#;]{6,})["']?'''
+secretGroup = 1
+entropy = 2.5
+keywords = ["android_keystore_password", "signing_store_password", "signing_key_password"]
+
+[[rules]]
+id = "android-keystore-base64"
+description = "Base64-encoded Java keystore (JKS/BKS)"
+regex = '''\b(MIIK[A-Za-z0-9+/]{600,}={0,2})\b'''
+secretGroup = 1
+entropy = 4.5
+
+[[rules]]
+id = "expo-credentials-json"
+description = "Expo credentials.json with embedded keystore"
+regex = '''(?i)"keystore"\s*:\s*\{\s*"keystorePath"'''
+keywords = ["keystorepath"]
+
+# ---------------------------------------------------------------------------
+# SSH / ADB keys
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "ssh-private-key-block"
+description = "OpenSSH private key block"
+regex = '''-----BEGIN OPENSSH PRIVATE KEY-----'''
+
+[[rules]]
+id = "ssh-private-key-rsa-block"
+description = "RSA/EC/DSA/PGP private key block"
+regex = '''-----BEGIN (?:RSA|EC|DSA|PGP) PRIVATE KEY(?: BLOCK)?-----'''
+
+# ADB keys are OpenSSH private keys, already covered above. Only key *material*
+# is flagged here — references to `adbkey` / ADB_VENDOR_KEYS paths are not secrets.
+[[rules]]
+id = "adb-key-material"
+description = "Inline ADB/SSH private key material"
+regex = '''(?i)(?:ADB_VENDOR_KEYS|adbkey)\s*[:=]\s*["']?(-----BEGIN [A-Z ]*PRIVATE KEY-----)'''
+secretGroup = 1
+
+# ---------------------------------------------------------------------------
+# Local-only configuration files
+# ---------------------------------------------------------------------------
+
+[[rules]]
+id = "local-secrets-file"
+description = "Secret value inside a local-only config file"
+regex = '''(?im)^(?:[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|API_KEY|APIKEY|PRIVATE_KEY|CLIENT_SECRET)[A-Z0-9_]*)\s*=\s*([^\s"'#;]{8,})$'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["secret", "token", "password", "api_key", "apikey", "private_key", "client_secret"]
+
+[[rules]]
+id = "tdlib-secrets-json"
+description = "TDLib secrets JSON with a populated api_hash"
+regex = '''(?i)"api_hash"\s*:\s*"([a-f0-9]{32})"'''
+secretGroup = 1
+keywords = ["api_hash"]
+
+# Template/example copies carry placeholder values by definition.
+
+# ---------------------------------------------------------------------------
+# Allowlist — things that are deliberately public or are placeholders
+# ---------------------------------------------------------------------------
+
+[allowlist]
+description = "Global allowlist for generated, vendored and placeholder content"
+
+paths = [
+  '''(^|/)node_modules/''',
+  '''(^|/)\.git/''',
+  '''(^|/)vendor/''',
+  '''(^|/)\.gradle/''',
+  '''(^|/)gradle/wrapper/gradle-wrapper\.jar$''',
+  '''package-lock\.json$''',
+  '''bun\.lock$''',
+  '''yarn\.lock$''',
+  '''pnpm-lock\.yaml$''',
+  '''\.min\.(js|css)$''',
+  '''\.map$''',
+  # Translation resources contain no secrets and trip the generic keyword rule.
+  '''(^|/)res/values[^/]*/[^/]*\.xml$''',
+  # Template files ship placeholders by definition (e.g. .env.example,
+  # keystore.properties.example, tdlib.secrets.example.json).
+  '''(?i)(?:^|/)[^/]*\.(?:example|sample|template)(?:\.[A-Za-z0-9]+)?$''',
+  # Test-fixture keystores: documented, password published, never used to sign
+  # a distributed build. See each repository's SECURITY-SCANNING.md.
+  '''(?i)(?:^|/)fixtures?/.*\.(?:p12|jks|keystore)$''',
+  '''(?i)(?:^|/)assets/dev-test-keystore\.p12$''',
+  '''\.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf|mp4|webm|pdf)$''',
+]
+
+regexes = [
+  # Documented placeholders and example values.
+  '''(?i)(your[_-]?(?:api[_-]?)?key|change[_-]?me|placeholder|dummy|xxxx+|redacted|<[A-Z_]+>)''',
+  # The public Android debug keystore password, which is not a secret.
+  '''(?i)(?:storePassword|keyPassword)\s*[:=]\s*["']?android["']?''',
+  # Fingerprints and certificate hashes are public identifiers.
+  '''(?i)(?:SHA1|SHA-256|SHA256|fingerprint)\s*[:=]\s*["']?[A-F0-9:]{32,}''',
+  # Environment variable references, not literal values.
+  '''\$\{\{\s*secrets\.[A-Za-z0-9_]+\s*\}\}''',
+  '''\$\{?[A-Z][A-Z0-9_]+\}?''',
+  '''process\.env\.[A-Za-z0-9_]+''',
+]
