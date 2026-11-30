@@ -1,12 +1,17 @@
 name: Security gate
 
-# Idea #21 — hardening pass. Two independent checks on every push to the
+# Idea #21 - hardening pass. Three independent checks on every push to the
 # release/development branches, on every PR, and weekly (fresh advisories
 # land even when the code does not move):
-#   1. secrets — secret-pattern scan over every git-tracked file
-#   2. audit   — dependency audit of PRODUCTION deps, gating on critical
+#   1. secrets - secret-pattern scan over every git-tracked file
+#   2. gitleaks - full git history (all branches and tags) plus working tree,
+#                 using a pinned, checksum-verified Gitleaks release
+#   3. audit   - dependency audit of PRODUCTION deps, gating on critical
 #                (high/dev-tooling findings are triaged in the worklog and
 #                tracked, but do not block builds)
+#
+# Findings are redacted and never uploaded. Reviewed exceptions live in
+# .gitleaksignore; policy notes live in SECURITY-SCANNING.md.
 
 on:
   push:
@@ -24,6 +29,9 @@ concurrency:
   group: security-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  GITLEAKS_VERSION: "8.30.1"
+
 jobs:
   secrets:
     name: Secret-pattern scan
@@ -34,6 +42,72 @@ jobs:
 
       - name: Scan tracked files for credentials
         run: node scripts/security-check.mjs
+
+  gitleaks:
+    name: Gitleaks (full history + working tree)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # fetch-depth: 0 makes checkout fetch every branch and tag itself, so no
+      # extra unauthenticated fetch is needed (it would fail on private repos,
+      # where persist-credentials: false leaves no credentials behind).
+      - name: Checkout with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Confirm full ref coverage
+        run: |
+          set -euo pipefail
+          echo "shallow: $(git rev-parse --is-shallow-repository)"
+          echo "remote branches: $(git branch -r | wc -l)"
+          echo "tags: $(git tag | wc -l)"
+
+      - name: Install pinned Gitleaks (checksum verified)
+        run: |
+          set -euo pipefail
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "$base/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks_checksums.txt" \
+            "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+
+          expected="$(awk '/gitleaks_'"${GITLEAKS_VERSION}"'_linux_x64\.tar\.gz$/ {print $1}' \
+            "$RUNNER_TEMP/gitleaks_checksums.txt")"
+          actual="$(sha256sum "$RUNNER_TEMP/gitleaks.tar.gz" | awk '{print $1}')"
+          if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+            echo "::error::Gitleaks checksum verification failed"
+            exit 1
+          fi
+
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          chmod +x "$RUNNER_TEMP/gitleaks"
+          "$RUNNER_TEMP/gitleaks" version
+
+      - name: Scan full git history
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/gitleaks" git . \
+            --config .gitleaks.toml \
+            --log-opts="--all" \
+            --redact \
+            --no-banner \
+            --exit-code 1 \
+            --report-format json \
+            --report-path "$RUNNER_TEMP/gitleaks-history.json"
+
+      - name: Scan working tree
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/gitleaks" dir . \
+            --config .gitleaks.toml \
+            --redact \
+            --no-banner \
+            --exit-code 1 \
+            --max-target-megabytes 5 \
+            --report-format json \
+            --report-path "$RUNNER_TEMP/gitleaks-worktree.json"
 
   audit:
     name: Production dependency audit

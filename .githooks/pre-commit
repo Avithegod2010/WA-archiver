@@ -1,0 +1,20 @@
+#!/bin/sh
+# Optional local secret scan, installed by scripts/install-git-hooks.sh.
+#
+# Scans only what is about to be committed, so it stays fast. It never blocks a
+# commit on a machine without Gitleaks: it prints a reminder and allows the
+# commit, because the CI workflow is the authoritative gate.
+
+set -eu
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-commit: gitleaks not installed - skipping local secret scan."
+  echo "pre-commit: see SECURITY-SCANNING.md to enable it."
+  exit 0
+fi
+
+if [ -f .gitleaks.toml ]; then
+  exec gitleaks git --pre-commit --staged --redact --no-banner --config .gitleaks.toml
+fi
+
+exec gitleaks git --pre-commit --staged --redact --no-banner
