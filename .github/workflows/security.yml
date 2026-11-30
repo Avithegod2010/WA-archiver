@@ -48,14 +48,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
+      # fetch-depth: 0 makes checkout fetch every branch and tag itself, so no
+      # extra unauthenticated fetch is needed (it would fail on private repos,
+      # where persist-credentials: false leaves no credentials behind).
       - name: Checkout with full history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Fetch every branch and tag
-        run: git fetch --all --tags --prune --force
+      - name: Confirm full ref coverage
+        run: |
+          set -euo pipefail
+          echo "shallow: $(git rev-parse --is-shallow-repository)"
+          echo "remote branches: $(git branch -r | wc -l)"
+          echo "tags: $(git tag | wc -l)"
 
       - name: Install pinned Gitleaks (checksum verified)
         run: |
