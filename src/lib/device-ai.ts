@@ -21,6 +21,10 @@
 import { getGeminiKey } from './ai-client'
 import { isOnline, offlineAiMessage } from './online'
 import {
+  isNetworkFeatureAllowed,
+  networkBlockedMessage,
+} from './privacy-settings'
+import {
   AiError,
   buildAskPrompt,
   buildReplyPrompt,
@@ -88,6 +92,12 @@ export async function runDeviceAi(
 
   // The device path has no built-in provider — a key is mandatory.
   if (!key) throw new AiError(missingKeyMessage())
+
+  // Privacy Center: the AI switch (and strict offline) must block the direct
+  // Gemini call too — the device transport has no server to enforce it.
+  if (!isNetworkFeatureAllowed('ai')) {
+    throw new AiError(networkBlockedMessage('ai'))
+  }
 
   // AI is the one feature that needs the internet — fail fast with a
   // friendly message instead of a raw network error when offline.

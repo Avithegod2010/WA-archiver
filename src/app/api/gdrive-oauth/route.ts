@@ -31,6 +31,13 @@ export async function POST(req: NextRequest) {
   const denied = await assertAppUnlocked(req)
   if (denied) return denied
 
+  if (process.env.WA_OFFLINE === '1') {
+    return NextResponse.json(
+      { error: 'Google token exchange is disabled by WA_OFFLINE=1 on this server' },
+      { status: 403 }
+    )
+  }
+
   let body: { action?: string; params?: Record<string, unknown> }
   try {
     body = await req.json()

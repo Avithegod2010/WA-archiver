@@ -2,12 +2,13 @@ apply plugin: 'com.android.application'
 
 // Release signing: CI injects KEYSTORE_PATH / KEYSTORE_PASSWORD / KEYSTORE_ALIAS
 // env vars (see .github/workflows/android-apk.yml, secrets KEYSTORE_BASE64 etc.).
-// Without them (local builds) release APKs fall back to the debug key so the
-// build always succeeds.
+// A release build without those credentials fails; debug builds are unaffected.
+// Local debug-signed releases are opt-in with -PallowDebugSigning=true.
 def releaseKeystorePath = System.getenv("KEYSTORE_PATH")
 def releaseKeystorePass = System.getenv("KEYSTORE_PASSWORD")
 def releaseKeystoreAlias = System.getenv("KEYSTORE_ALIAS")
 def hasReleaseKeystore = releaseKeystorePath != null && file(releaseKeystorePath).exists()
+def allowDebugSigning = project.hasProperty('allowDebugSigning') || System.getenv('ALLOW_DEBUG_SIGNING') == '1'
 
 android {
     signingConfigs {
@@ -26,8 +27,8 @@ android {
         applicationId "io.github.avithegod2010.waarchiver"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 13
-        versionName "1.9.1"
+        versionCode 14
+        versionName "1.9.2"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -52,9 +53,32 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
-            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), "proguard-rules.pro"
+            // Never fall back to the public AOSP debug key for a distributable APK:
+            // anyone can rebuild it and sign an update that installs over this app.
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            } else if (allowDebugSigning) {
+                // Explicit, local-only opt-in. CI tag builds never set this.
+                signingConfig signingConfigs.debug
+            }
         }
+    }
+}
+
+// Fail RELEASE builds without signing material — but do not break debug builds
+// during configuration. (The previous unconditional throw made `assembleDebug`
+// fail on a machine without the release keystore, which also broke the rolling
+// debug APK workflow.)
+gradle.taskGraph.whenReady { graph ->
+    def wantsRelease = graph.allTasks.any { t ->
+        t.name.toLowerCase().contains('release')
+    }
+    if (wantsRelease && !hasReleaseKeystore && !allowDebugSigning) {
+        throw new GradleException(
+            "No release keystore configured. Set KEYSTORE_PATH/KEYSTORE_PASSWORD/KEYSTORE_ALIAS, " +
+            "or pass -PallowDebugSigning=true for an explicitly debug-signed local build."
+        )
     }
 }
 

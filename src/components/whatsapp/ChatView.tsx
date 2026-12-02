@@ -110,6 +110,7 @@ import {
   type ExportMessage,
 } from '@/lib/export-text'
 import { verifyRoundTrip, type RoundTripReport } from '@/lib/export-verify'
+import { isNetworkFeatureAllowed } from '@/lib/privacy-settings'
 import { recordMsgChange } from '@/lib/msg-changes'
 import { ChangesPanelDialog } from './ChangesPanelDialog'
 import { downloadBlob } from '@/lib/wordcloud-png'
@@ -989,6 +990,9 @@ export function ChatView({
      missing from the map are (re)processed. */
   useEffect(() => {
     if (!chatId) return
+    // Privacy Center: link previews off (or strict offline) means no request
+    // is attempted and no preview card is rendered.
+    if (!isNetworkFeatureAllowed('linkPreviews')) return
     const candidates: { id: string; url: string }[] = []
     for (const m of messages) {
       if (candidates.length >= LINK_PREVIEW_CAP) break
@@ -2901,7 +2905,7 @@ export function ChatView({
               <div className="mt-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[12px] text-(--wa-text-2)">
                 <span className="inline-flex items-center gap-1">
                   <ShieldCheck className="h-3.5 w-3.5 text-(--wa-accent)" aria-hidden />
-                  100% offline
+                  Works offline
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <Palette className="h-3.5 w-3.5 text-(--wa-accent)" aria-hidden />

@@ -1,7 +1,10 @@
 # Offline architecture — decision record
 
-**Goal:** WA Archiver should work with **no internet at all** — as an
+**Goal:** The core archive should work with **no internet at all** — as an
 installed PWA *and* as a real Android APK — while keeping the entire v1.0 UI.
+This does not mean the app makes no network calls: there is no telemetry, but
+a handful of optional features can use the network when enabled, and as of
+v1.9.2 each has an in-app switch.
 
 ## Why the current app can't go fully offline
 
@@ -114,6 +117,37 @@ stay online-only by nature (voice-note transcription is the exception: since
 Phase 4 it runs on-device with Whisper, after a one-time model download).
 Everything else — reading, sending, reactions, notes, lock, export, import,
 transcription — becomes fully device-local.
+
+## Strict offline mode and `WA_OFFLINE=1` (v1.9.2)
+
+"Fully offline" describes the core archive, not the absence of every possible
+network request. The optional network features are: the daily GitHub Releases
+update check, link previews fetched through the app's own server, Gemini AI
+with the user's own key, cloud sync to the user's WebDAV/S3/Google Drive
+(encrypted archive only), a one-time ~45 MB Whisper model download from the
+Hugging Face CDN via jsDelivr, Google favicons and OpenStreetMap Nominatim
+reverse geocoding, plus server-side transcription on self-hosted instances.
+There is no telemetry, analytics, ads or tracking.
+
+**Strict offline mode** — Settings → Privacy & Security, persisted as
+`wa-viewer:privacy` — turns all of the client-side features above off in one
+switch (including server-side transcription via the "Server transcription"
+toggle). Import, reading, search, stats/Insights, app lock, on-device Whisper
+transcription (once the model is downloaded), TXT/ZIP/HTML/JSON/CSV export and
+encrypted `.wasync` backup creation/restore still work with no connection.
+
+**`WA_OFFLINE=1`** is the server-side equivalent for self-hosted operators: it
+makes the server refuse AI proxying, cloud-sync proxying, Google token
+exchange, link-preview fetching and server-side transcription. The Android APK
+bundles the whole app and needs no hosted URL; the web/PWA build is static and
+can be self-hosted or served from GitHub Pages.
+
+Device-to-device transfer now uses **Create encrypted transfer file**: an
+encrypted `.wasync` file (PBKDF2-SHA256, 310,000 iterations + AES-GCM-256) with
+a SHA-256 fingerprint. The passphrase is never stored in the file and must be
+shared separately; the old credential-bearing v1.9 pairing codes are refused
+without being decoded. Tagged releases attach `SHA256SUMS.txt` and a CycloneDX
+SBOM so offline installs can be verified.
 
 ## Hosting impact
 

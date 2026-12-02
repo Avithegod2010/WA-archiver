@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { lookup } from 'node:dns/promises'
 import { assertAppUnlocked } from '@/lib/server-lock'
 
 export const runtime = 'nodejs'
@@ -17,6 +18,8 @@ export const runtime = 'nodejs'
  */
 
 const TIMEOUT_MS = 4000
+/** Overall budget for the whole redirect chain (not per hop). */
+const TOTAL_TIMEOUT_MS = 8000
 const MAX_BODY_BYTES = 1024 * 1024 // ~1MB is plenty for <head>
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000 // 6 hours
 const CACHE_MAX_ENTRIES = 300
@@ -138,12 +141,12 @@ function truncate(s: string, max: number): string {
 }
 
 /**
- * SSRF guard: refuse hostnames that resolve to loopback / private /
- * link-local / cloud-metadata targets. Covers IP-literal forms (v4, v6,
- * decimal/octal/hex integer encodings) and obvious localhost spellings.
- * Redirects are followed manually (max 5) and every hop is re-validated.
+ * SSRF guard: refuse hostnames that are loopback / private / link-local /
+ * cloud-metadata targets. Covers IP-literal forms (v4, v6, decimal/octal/hex
+ * integer encodings) and obvious localhost spellings. Redirects are followed
+ * manually (max 5) and every hop is re-validated.
  */
-function isPrivateHost(hostname: string): boolean {
+export function isPrivateHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/\.$/, '')
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
     return true
@@ -182,26 +185,120 @@ function isPrivateHost(hostname: string): boolean {
     if (a === 100 && b >= 64 && b <= 127) return true // CGNAT
     if (a >= 224) return true // multicast + reserved
   }
-  // IPv6 loopback/mapped/link-local
   if (bare.includes(':')) {
-    const h = bare.replace(/^0+/, '')
-    if (bare === '::' || bare === '::1' || /^:1$/.test(h)) return true
-    if (/^f[cd]/i.test(bare)) return true // fc00::/7 unique-local
-    if (/^fe[89ab]/i.test(bare)) return true // fe80::/10 link-local
-    if (/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.test(bare)) {
-      return isPrivateHost(bare.replace(/^::ffff:/i, ''))
-    }
+    // IPv6 — expand to 8 hextets so mapped/compatible/NAT64 forms cannot
+    // hide an IPv4 address. WHATWG URL normalises `::ffff:127.0.0.1` to
+    // `::ffff:7f00:1`, which the old dotted regex missed (v1.9.2 fix).
+    const groups = expandIpv6(bare)
+    if (!groups) return true // unparseable "IPv6" — refuse
+    if (groups.every((g) => g === 0)) return true // ::
+    if (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1) return true // ::1
+    if ((groups[0] & 0xfe00) === 0xfc00) return true // fc00::/7 unique-local
+    if ((groups[0] & 0xffc0) === 0xfe80) return true // fe80::/10 link-local
+    if ((groups[0] & 0xff00) === 0xff00) return true // ff00::/8 multicast
+    if (groups[0] === 0x2001 && groups[1] === 0x0db8) return true // documentation
+    const embedded = ipv4FromIpv6(groups)
+    if (embedded) return isPrivateHost(embedded) // mapped / compatible / NAT64 / 6to4
   }
   return false
 }
 
+/** Expand a compressed IPv6 literal to 8 hextets; null when unparseable. */
+function expandIpv6(input: string): number[] | null {
+  let s = input
+  // Zone id (`fe80::1%eth0`) — irrelevant for SSRF but parseable.
+  const zone = s.indexOf('%')
+  if (zone >= 0) s = s.slice(0, zone)
+  // Embedded dotted IPv4 at the tail → convert to two hextets.
+  const v4 = s.match(/(?:^|:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/)
+  if (v4) {
+    const octets = v4[1].split('.').map((n) => parseInt(n, 10))
+    if (octets.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) return null
+    s =
+      s.slice(0, s.length - v4[1].length) +
+      `${((octets[0] << 8) | octets[1]).toString(16)}:${((octets[2] << 8) | octets[3]).toString(16)}`
+  }  const halves = s.split('::')
+  if (halves.length > 2) return null
+  const parse = (part: string): number[] =>
+    part
+      .split(':')
+      .filter(Boolean)
+      .map((h) => parseInt(h, 16))
+  const head = parse(halves[0] ?? '')
+  const tail = halves.length === 2 ? parse(halves[1] ?? '') : []
+  if (head.some((n) => !Number.isFinite(n) || n < 0 || n > 0xffff)) return null
+  if (tail.some((n) => !Number.isFinite(n) || n < 0 || n > 0xffff)) return null
+  const total = head.length + tail.length
+  if (halves.length === 1) {
+    return total === 8 ? head : null
+  }
+  if (total > 7) return null
+  return [...head, ...new Array(8 - total).fill(0), ...tail]
+}
+
+/**
+ * IPv4 embedded in an IPv6 address: IPv4-mapped (::ffff:0:0/96),
+ * IPv4-compatible (::/96), NAT64 (64:ff9b::/96) and 6to4 (2002::/16).
+ */
+function ipv4FromIpv6(g: number[]): string | null {
+  const last32 = `${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`
+  const firstFiveZero = g.slice(0, 5).every((h) => h === 0)
+  if (firstFiveZero && g[5] === 0xffff) return last32 // mapped
+  if (firstFiveZero && g[5] === 0) return last32 // compatible (includes ::1, handled)
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g.slice(2, 6).every((h) => h === 0)) {
+    return last32 // NAT64
+  }
+  if (g[0] === 0x2002) return `${g[1] >> 8}.${g[1] & 255}.${g[2] >> 8}.${g[2] & 255}` // 6to4
+  return null
+}
+
+/**
+ * Resolve the hostname and require every address to be public. Blocks the
+ * "public hostname → 127.0.0.1" DNS-rebinding variant that a string-only
+ * check cannot see. Fail closed on resolver errors.
+ */
+async function resolvesPublic(
+  hostname: string,
+  timeoutMs = TIMEOUT_MS
+): Promise<boolean> {
+  const host =
+    hostname.startsWith('[') && hostname.endsWith(']')
+      ? hostname.slice(1, -1)
+      : hostname
+  // IP literals were already validated by isPrivateHost above.
+  if (/^[\d.]+$/.test(host) || host.includes(':')) return true
+  try {
+    const addrs = await Promise.race([
+      lookup(host, { all: true, verbatim: true }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('dns timeout')), Math.max(1, timeoutMs))
+      ),
+    ])
+    if (addrs.length === 0) return false
+    return addrs.every((a) => !isPrivateHost(a.address))
+  } catch {
+    return false
+  }
+}
+
 async function fetchWithGuards(target: URL): Promise<Response | null> {
   let current = target
+  const deadline = Date.now() + TOTAL_TIMEOUT_MS
   for (let hop = 0; hop < 5; hop++) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return null
     if (current.protocol !== 'http:' && current.protocol !== 'https:') return null
     if (isPrivateHost(current.hostname)) return null
+    // DNS-level guard: a public-looking hostname can resolve to loopback or
+    // a private/metadata address (DNS rebinding class). Validate EVERY
+    // resolved address before connecting. A rebinding race between this
+    // lookup and fetch() remains a documented residual risk.
+    if (!(await resolvesPublic(current.hostname, remaining))) return null
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
+    const timer = setTimeout(
+      () => controller.abort(),
+      Math.max(1, Math.min(TIMEOUT_MS, deadline - Date.now()))
+    )
     try {
       const res = await fetch(current.toString(), {
         signal: controller.signal,
@@ -256,7 +353,16 @@ async function scrape(rawUrl: string): Promise<LinkPreview | null> {
     if (!reader) return null
     const chunks: Uint8Array[] = []
     let received = 0
+    const readDeadline = Date.now() + TOTAL_TIMEOUT_MS
     for (;;) {
+      if (Date.now() > readDeadline) {
+        try {
+          await reader.cancel()
+        } catch {
+          /* already closing */
+        }
+        return null
+      }
       const { done, value } = await reader.read()
       if (done) break
       if (value) {
@@ -323,6 +429,15 @@ async function scrape(rawUrl: string): Promise<LinkPreview | null> {
 export async function GET(req: NextRequest) {
   const denied = await assertAppUnlocked(req)
   if (denied) return denied
+
+  // Operator-requested offline mode (self-hosted installs) and the app's own
+  // hard switch: the server must not fetch third-party pages at all.
+  if (process.env.WA_OFFLINE === '1') {
+    return NextResponse.json(
+      { ok: true, preview: null, disabled: true },
+      { status: 200 }
+    )
+  }
 
   const raw = req.nextUrl.searchParams.get('url')
   if (!raw) {

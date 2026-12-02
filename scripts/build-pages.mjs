@@ -59,8 +59,8 @@ function fail(msg) {
 
 /** Resolve the local Next.js CLI without depending on bun vs npm. */
 function nextBin() {
-  const local = path.join(root, 'node_modules', '.bin', 'next')
-  if (existsSync(local)) return { cmd: local, args: [] }
+  const cli = path.join(root, 'node_modules', 'next', 'dist', 'bin', 'next')
+  if (existsSync(cli)) return { cmd: process.execPath, args: [cli] }
   return { cmd: 'npx', args: ['next'] }
 }
 
@@ -94,6 +94,7 @@ if (!existsSync(API_DIR)) fail('src/app/api not found — nothing to build')
 log('temporarily moving src/app/api out of the route tree …')
 renameSync(API_DIR, STASH_DIR)
 
+let buildFailure = null
 try {
   // ---- 3. static export with basePath --------------------------------------
   const { cmd, args } = nextBin()
@@ -108,7 +109,9 @@ try {
       NEXT_TELEMETRY_DISABLED: '1',
     },
   })
-  if (build.status !== 0) fail('next build failed — see output above')
+  // Never process.exit() here: that skips the finally block and leaves
+  // src/app/api stashed (v1.9.2 fix, same as build-capacitor.mjs).
+  if (build.status !== 0) buildFailure = 'next build failed — see output above'
 } finally {
   // ---- restore, even when the build failed --------------------------------
   if (existsSync(STASH_DIR)) {
@@ -116,6 +119,7 @@ try {
     log('restored src/app/api')
   }
 }
+if (buildFailure) fail(buildFailure)
 
 if (!existsSync(path.join(EXPORT_DIR, 'index.html'))) {
   fail(`static export did not produce ${path.relative(root, EXPORT_DIR)}/index.html`)

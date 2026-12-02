@@ -66,6 +66,7 @@ import {
 import { GettingStartedDialog, openGettingStarted } from './GettingStartedDialog'
 import { StorageDialog } from './StorageDialog'
 import { SnapshotsCard } from './SnapshotsCard'
+import { PrivacyCenter } from './PrivacyCenter'
 import { SyncVaultCard } from './SyncVaultCard'
 import { CloudSyncCard } from './CloudSyncCard'
 import {
@@ -1415,6 +1416,11 @@ export function SettingsDialog({
             </div>
           )}
         </section>
+
+        {/* v1.9.2 — Privacy & Security center: optional-network switches,
+            lock status, storage explanation and confirmed deletion. */}
+        <div className="h-px bg-black/10 dark:bg-white/10" />
+        <PrivacyCenter onRefreshChats={onRefreshChats} />
 
         {/* Idea #14 — rolling on-device snapshots */}
         <SnapshotsCard />

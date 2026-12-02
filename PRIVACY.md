@@ -1,60 +1,103 @@
 # Privacy Policy
 
 **WA Archiver** — https://github.com/Avithegod2010/WA-archiver
-**Effective date:** 2026-10-18 · **App version:** 1.2.0+
+**Effective date:** 2026-12-03 · **App version:** 1.9.2+
 
 ## The short version
 
-Your chats never leave your device. There is no account, no server that
-stores your data, no analytics, no ads, no trackers — by design, not by
-policy. The app works fully offline.
+Your archive has no account and no vendor backend. WA Archiver does not run
+analytics, advertising, crash reporting or tracking of any kind. Optional
+features can reach the network — AI, cloud sync, link previews, update checks,
+model downloads and external maps/favicons — and **every one of them can be
+switched off in Settings → Privacy & Security**, including a single strict
+offline switch.
+
+This page lists every exception. Earlier versions claimed the app made “no
+network calls on its own”; that was inaccurate (the daily update check and
+link previews did), and it has been corrected here.
 
 ## What the app stores, and where
 
 | What | Where |
 |---|---|
-| Imported chats, media, bookmarks, settings | A SQLite database **on your device** — inside the app sandbox on Android; in your browser's OPFS/IndexedDB storage when running as a web app |
-| App preferences (theme, accent, wallpaper) | Your device's local storage |
-| Optional app-lock PIN hash | Your device only (hash, never the PIN) |
+| Imported chats, messages and media | SQLite **on your device** — app-private storage on Android; OPFS/IndexedDB in a browser or PWA |
+| Preferences (theme, accent, wallpaper, folders, reading state) | Local storage on your device |
+| App-lock PIN | Only a salted scrypt hash (server mode) or salted SHA-256 hash (device mode) — never the PIN |
+| Gemini API key | Local storage on this device, only if you enter one |
+| Cloud-sync credentials (WebDAV password, S3 keys, Google tokens) and the saved sync passphrase | Local storage on this device, only if you configure cloud sync |
+| Cached voice-note transcripts | Local storage on this device (bounded cache) |
 
-**Uninstalling the app / clearing site data deletes everything.** The app's
-built-in export (txt / zip / HTML / JSON backup) is the only data that ever
-leaves the device — and only when *you* trigger it and *you* choose the
-destination.
+**Uninstalling the app or clearing site data deletes these.** WA Archiver's
+own exports are the only copies that leave the device, and only when you
+trigger them.
 
-## Network access — only when you ask
+The app-lock PIN hash and the cloud credentials are stored in plain local
+storage (the credentials must be replayable to the provider). They are
+protected by the device's OS/browser profile, not by an extra app-level
+encryption layer. Use **Settings → Privacy & Security → Forget cloud
+credentials** to remove them.
 
-The app makes **no** network calls on its own. The only exceptions, all
-explicitly user-triggered:
+## The three different kinds of protection (don't confuse them)
 
-1. **AI toolbox (optional)** — if you enter your own Gemini API key, requests
-   go **directly from your device to Google's API** (`generativelanguage.googleapis.com`).
-   The relevant message text is sent to Google under *your* key and *your*
-   account. No intermediary server exists.
-2. **Voice-note transcription (optional)** — the Whisper model (~45 MB) is
-   downloaded **once** from the Hugging Face CDN; after that, transcription
-   runs fully offline.
+1. **App lock** — a PIN gate in front of the UI and the data API. It does not
+   encrypt the SQLite file; someone with filesystem access can read it while
+   the app is closed.
+2. **Encrypted backup / transfer file** — an exported file protected with
+   PBKDF2-SHA256 (310,000 iterations) + AES-GCM-256. The passphrase is never
+   stored in the file. This protects that file, not the live database.
+3. **Encryption at rest** — provided by your platform (Android file-based
+   encryption, OS/browser disk encryption, or an encrypted volume on a
+   self-hosted server). WA Archiver does not claim to provide it.
 
-## What we collect
+## Network features — all optional, all controllable
 
-**Nothing.** No telemetry, no crash reporting, no usage statistics, no
-fingerprints, no advertising IDs. This is verifiable: the source code is
-public (MIT) and the APK can be scanned — you'll find no analytics or
-tracking libraries.
+| Feature | Default | What is sent | Where it goes | Turn off in |
+|---|---|---|---|---|
+| Update check | On, once per day | Nothing but the request itself | `api.github.com` (public GitHub Releases API) | Privacy & Security → Update checks |
+| Link previews | On when a chat contains links | The URL being previewed | Your own server, which fetches the page (title/image only) | Privacy & Security → Link previews |
+| AI tools | Off until you add a key *and* press an action | The selected message text, your prompt, and your API key | Google Generative Language API (`generativelanguage.googleapis.com`) | Privacy & Security → AI features |
+| Cloud sync | Off until configured | The **encrypted** `.wasync` archive and provider credentials | Your WebDAV server, S3-compatible bucket, or Google Drive | Privacy & Security → Cloud sync |
+| Voice-model download | On first transcription only | Nothing (a plain file download) | Hugging Face CDN via jsDelivr (transformers.js/ONNX wasm + Whisper tiny, ~45 MB) | Privacy & Security → Voice-model downloads |
+| External media & maps | On | A hostname (favicon) or coordinates (reverse geocode) | `www.google.com/s2/favicons`, `nominatim.openstreetmap.org` | Privacy & Security → External media & maps |
+| Server-side transcription (self-hosted only) | Available when configured | The voice note audio | The server's built-in ASR provider | Privacy & Security → Server transcription, or `WA_OFFLINE=1` on the server |
+
+**Strict offline mode** in Privacy & Security blocks every row above in one
+switch. Import, search, reading, export, encrypted backups, selective restore
+and on-device transcription continue to work.
+
+Self-hosted operators can additionally set `WA_OFFLINE=1`, which makes the
+server refuse AI proxying, cloud-sync proxying, Google token exchange,
+link-preview fetching and server transcription.
+
+There is **no telemetry endpoint** in this codebase. The APK contains no
+analytics or advertising SDK.
+
+## Hosting
+
+- The Android APK bundles the whole app and works with no hosted URL.
+- The web/PWA build is static and can be self-hosted. If you use the
+  project's GitHub Pages deployment, GitHub processes standard web-server
+  logs under GitHub's privacy policy.
+- A self-hosted server stores the SQLite database and media on that machine;
+  the operator of that machine can read them. The app lock is not disk
+  encryption.
 
 ## Children
 
-The app does not collect any data from anyone, including children under 13.
+The app collects no data from anyone, including children under 13.
 
-## Third-party services summary
+## Your controls
 
-| Service | When | Data sent |
-|---|---|---|
-| Google Gemini API | Only if you enable AI features with your own key | The message text you choose to process |
-| Hugging Face CDN | First transcription use only | Nothing (plain file download) |
-| GitHub Pages | Serving the web app itself | Standard web hosting logs (GitHub's policy) |
+- **Export** everything (TXT / ZIP / HTML / CSV / JSON / encrypted `.wasync`).
+- **Delete all chats** from this device in Privacy & Security (typed
+  confirmation required).
+- **Clear cached transcripts** without touching chats.
+- **Forget cloud credentials** without deleting the remote archive.
+- **Reset privacy defaults** at any time.
+- Clear site data / uninstall to remove everything.
 
 ## Contact
 
 Questions or concerns? Open an issue at
-https://github.com/Avithegod2010/WA-archiver/issues
+https://github.com/Avithegod2010/WA-archiver/issues — or use the private
+security advisory flow for vulnerabilities (see `SECURITY.md`).

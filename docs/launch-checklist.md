@@ -1,8 +1,48 @@
 # Launch checklist — app stores & distribution
 
-Status as of **v1.2.0** (`WhatsApp-Viewer-v1.2.0-release.apk`, 23.1 MB,
-versionCode 3). Run through this file top-to-bottom when you're ready to
-submit; re-run it after every release.
+Store-readiness notes below are from **v1.2.0** (`WhatsApp-Viewer-v1.2.0-release.apk`,
+23.1 MB, versionCode 3); the submission mechanics still apply. For the current
+release, start with the v1.9.2 checks immediately below. Re-run this file after
+every release.
+
+---
+
+## v1.9.2 release checks (versionCode 14, released 2026-12-03)
+
+- [ ] **Signing secrets present** — `KEYSTORE_PATH`, `KEYSTORE_PASSWORD` and
+      `KEYSTORE_ALIAS` configured for the release job. Release builds must fail
+      without them; `-PallowDebugSigning=true` is a local-only opt-in, never a
+      release fallback.
+- [ ] **Migration backup test** — on a copy of a real database, run
+      `bun run db:migrate`: a timestamped backup is taken first (10 kept), then
+      versioned migrations apply. Verify it stops rather than baselining unless
+      `prisma migrate diff` proves an exact match. No `--accept-data-loss`.
+- [ ] **Privacy center defaults** — Settings → Privacy & Security shows lock
+      status and per-feature switches (AI, cloud sync, link previews, updates,
+      model downloads, external media/maps), one strict offline switch, Gemini
+      and cloud-sync status, cached-transcript clearing, "forget cloud
+      credentials" and typed-confirmation "delete all chats". Copy makes clear
+      app lock ≠ encrypted backup ≠ encryption at rest.
+- [ ] **Signed rehearsal (no publish)** — run
+      `gh workflow run "Build Android APK" --ref <branch> -f signed_release=true`.
+      It builds with the real keystore, runs `apksigner`, writes
+      `SHA256SUMS.txt` and the SBOM as workflow artifacts, and **creates no
+      release**. Compare the certificate SHA-256 with the previous release.
+- [ ] **Release APK integrity** — verify the tagged APK with `apksigner`,
+      confirm its signing certificate matches the previous release, confirm
+      versionName 1.9.2 / versionCode 14 and that it is **not** debug-signed.
+      No debug APK among the release assets.
+- [ ] **Checksums + SBOM** — `SHA256SUMS.txt` present and matching the APK;
+      CycloneDX SBOM attached to the release.
+- [ ] **Docs/changelog/version consistency** — `package.json`,
+      `src/lib/version.ts`, Android `versionName`/`versionCode`, `CHANGELOG.md`,
+      fastlane `changelogs/14.txt` and `full_description.txt`, README and the
+      website version string all agree on 1.9.2 / 14.
+- [ ] **Post-release rotation advice** — tell anyone who used a v1.9.0/1.9.1
+      `WAARCHIVER1.<base64>` pairing code to rotate the WebDAV/S3/Google Drive
+      credentials **and** sync passphrase it carried. Legacy codes are now
+      refused without being decoded; point users to "Create encrypted transfer
+      file" instead.
 
 ---
 
@@ -78,7 +118,7 @@ Gaps to close before a successful `fdroiddata` merge request:
        Import WhatsApp chat exports (.zip/.txt) and read them in a familiar
        WhatsApp-style interface. Local-first: chats, media and settings live
        in an on-device SQLite database. Optional AI toolbox uses your own
-       Gemini key. No account, no cloud, no tracking.
+       Gemini key. No account, no telemetry, no tracking.
    RepoType: git
    Repo: https://github.com/Avithegod2010/WA-archiver.git
    Builds:

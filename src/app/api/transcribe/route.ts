@@ -80,6 +80,16 @@ export async function POST(req: NextRequest) {
   const denied = await assertAppUnlocked(req)
   if (denied) return denied
 
+  if (process.env.WA_OFFLINE === '1') {
+    return NextResponse.json(
+      {
+        error:
+          'Server transcription is disabled by WA_OFFLINE=1. Use the on-device transcription in the app instead.',
+      },
+      { status: 403 }
+    )
+  }
+
   const ip = clientIpOf(req)
   if (isRateLimited(ip, RATE_LIMIT, RATE_WINDOW_MS)) {
     return NextResponse.json(

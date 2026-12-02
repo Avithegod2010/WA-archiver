@@ -98,7 +98,10 @@
    Full flow tested live: enable → 401 everywhere → wrong PIN 401 (then
    429 after 5 tries) → unauthenticated reset 403 → correct PIN unlocks →
    media/cookies verified → disable restores access. Automated regression
-   tests: `bun run test:security` (`src/lib/lock-security.test.ts`).
+   tests: `bun run test:security` (`src/lib/lock-security.test.ts`,
+`src/lib/transfer-manual.test.ts`, `src/lib/backup-crypto.test.ts`,
+`src/lib/media-store.test.ts`, `src/lib/link-preview-security.test.ts`,
+`src/lib/backup-roundtrip.test.ts` — 71 cases).
 
 8. **Can another website make calls into my running instance (CSRF)?**
    Mutating (`non-GET`) `/api/*` requests carrying a mismatched `Origin`
@@ -201,9 +204,32 @@ working without a PIN there.
   Behind a proxy that does set `X-Forwarded-For`, also set `WA_TRUST_PROXY=1`
   so PIN throttling keys on the real client rather than the proxy's address
   (proxied clients otherwise share the proxy's throttle bucket).
-- No strict CSP on HTML documents (Next.js inline bootstrap scripts make a
-  nonce-based CSP a non-trivial change; candidate for beta).
-- Dependency scanning (CVE watch) is manual — consider `bun audit` in CI.
+- ~~No strict CSP on HTML documents~~ — v1.9.2 adds a CSP on the server
+  build (`default-src 'self'`, no plugins, no framing, `wasm-unsafe-eval`
+  for sql.js/ASR). Inline bootstrap still requires `'unsafe-inline'`; a
+  nonce-based CSP remains future work.
+- ~~Dependency scanning is manual~~ — v1.9.2 runs `bun audit`/`npm audit` and a
+  full-history gitleaks scan in CI, and produces an SBOM with each release.
+  Remaining advisories are dev-tooling only (see SECURITY.md).
+- **Link-preview DNS residual**: hostnames are resolved and every address is
+  checked, but fetch cannot pin the checked IP. Disable link previews or set
+  `WA_OFFLINE=1` on hostile networks.
+- **Retired pairing codes** (1.9.0–1.9.1) exposed credentials in Base64; v1.9.2
+  removes them and documents rotation. Codes already shared must be treated as
+  compromised.
+
+## v1.9.2 security changes (2026-12-03)
+
+| Area | Change |
+|---|---|
+| Device transfer | Credential-bearing `WAARCHIVER1.` pairing removed (generation + import). Legacy codes are detected and refused without decoding. Encrypted `.wasync` manual transfer with SHA-256 fingerprint replaces it. |
+| Link previews | DNS resolution guard added on every redirect hop (private/loopback/metadata rejected); `WA_OFFLINE=1` hard-disables the route. |
+| Response headers | CSP added; `nosniff`, `DENY`, referrer and permissions policies retained. |
+| Privacy controls | Persisted per-feature network switches + strict offline mode; enforced in update-check, AI (client + server), cloud sync, link previews, model downloads, favicons and reverse geocoding. |
+| Database | `--accept-data-loss` removed; versioned migration baseline with automatic backup and fail-closed baselining. |
+| Android | `allowBackup=false` + backup/device-transfer exclusions; release builds fail without the keystore; `apksigner` verification and debug-sign rejection in CI; `allowDebugSigning` is an explicit local opt-in that no longer breaks debug builds. |
+| Release | SHA-256 checksums + CycloneDX SBOM attached to releases; version name/code monotonicity checks; no debug-APK fallback on tags. |
+| Build reliability | Static-export scripts (`build:capacitor`, `build:pages`) restore `src/app/api` on failure and run Next via Node on Windows. |
 - The APK export ships no server; its attack surface is the WebView + OPFS
   data, sandboxed by the Android app sandbox.
 
@@ -225,5 +251,13 @@ working without a PIN there.
 | lock gate during DB error | 503 fail-closed ✅ (`test:security`) |
 | spoofed socket header / XFF-present loopback | ignored / rejected ✅ (`test:security`) |
 | unlock-cookie flags (HttpOnly, SameSite, Secure@https) | verified ✅ (`test:security`) |
+| legacy pairing code | detected + refused, never decoded ✅ (`test:security`) |
+| encrypted transfer / backup round-trip | plaintext absent, decrypts ✅ (`test:security`) |
+| wrong passphrase / tampered ciphertext | rejected (AES-GCM auth) ✅ (`test:security`) |
+| encrypted backup → restore → duplicate import | chats/messages restored, duplicate skipped ✅ (`test:security`) |
+| media traversal via name + hostile chat id | contained / null ✅ (`test:security`) |
 | client bundle secret scan | clean ✅ |
-| security headers on responses | present ✅ |
+| security headers on responses | CSP + nosniff + DENY present ✅ |
+| Android merged manifest | `allowBackup=false`, backup/transfer exclusions ✅ |
+| Android release without keystore | build fails as intended ✅ |
+| DNS-resolved + mapped/NAT64 IPv6 private addresses | rejected by guard unit tests ✅ (`test:security`) |

@@ -1,4 +1,4 @@
-WA Archiver turns your exported WhatsApp chats into a beautiful, private reading experience — no account, no cloud, no tracking.
+WA Archiver turns your exported WhatsApp chats into a beautiful, private reading experience — no account, no telemetry, no ads, no tracking.
 
 IMPORT IN SECONDS
 Export any chat from WhatsApp (chat → ⋮ → More → Export chat → with media) and drop the .zip or .txt into the app. Preview before import, multiple chats at once, media included.
@@ -13,12 +13,15 @@ UNDERSTAND YOUR CHATS
 Cross-chat Insights dashboard, per-chat statistics, year-in-review rewind, storage breakdown and "On this day" memories.
 
 VOICE NOTES, TRANSCRIBED ON-DEVICE
-Optional Whisper transcription runs fully offline — the model downloads once, then works in airplane mode.
+Optional Whisper transcription runs on your device — the ~45 MB model downloads once, then works in airplane mode.
 
 OPTIONAL AI TOOLBOX (YOUR KEY)
 Translate, explain slang, TL;DR a 10k-message group, ask AI about the chat or generate wallpapers — powered by your own Gemini API key, talking straight to Google.
 
 PRIVATE BY ARCHITECTURE
-Everything is stored in a local SQLite database on your device. No analytics, no trackers, no accounts. PIN app lock is verified locally. Export back out to txt/zip/standalone HTML/JSON at any time — your archive, your rules.
+Everything is stored in a local SQLite database on your device. No telemetry, analytics, trackers or accounts. PIN app lock gates the app — it is not encryption at rest; encrypted backups and transfer files are a separate, passphrase-protected export. Export back out to txt/zip/standalone HTML/JSON at any time — your archive, your rules.
+
+OPTIONAL NETWORK FEATURES, YOUR CONTROLS
+A few features can reach the network when enabled: AI with your own Gemini key (straight to Google), cloud sync of encrypted .wasync archives to your WebDAV/S3/Google Drive, link previews through the app's own server, a daily GitHub Releases update check, the one-time voice-model download, and favicons/OpenStreetMap lookups. Every one can be switched off in Settings → Privacy & Security, including a single strict offline switch. Self-hosted servers can set WA_OFFLINE=1. The old credential-bearing pairing codes are gone — use "Create encrypted transfer file" and share the passphrase separately. Tagged releases include SHA256SUMS.txt and a CycloneDX SBOM.
 
 100% free and open source (MIT).

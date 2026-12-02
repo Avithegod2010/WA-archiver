@@ -43,6 +43,8 @@
     "mini-services",
     "capacitor-web",
     "capacitor-export",
+    "pages-export",
+    "pages-site",
     "android"
   ]
 }

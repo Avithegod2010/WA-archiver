@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 11 and below (pre dataExtractionRules).
+
+  Backups are disabled at the application level (android:allowBackup="false").
+  These rules are defence in depth for OEM tools that still honour a full
+  backup: the chat database, WebView storage, media and any credential keys
+  are explicitly excluded so they can never be copied off the device.
+-->
+<full-backup-content>
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="external" path="." />
+    <exclude domain="root" path="." />
+</full-backup-content>

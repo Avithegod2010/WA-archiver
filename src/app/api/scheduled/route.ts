@@ -115,12 +115,19 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const chatId = req.nextUrl.searchParams.get('chatId')?.trim() ?? ''
+
+  // No chatId → every scheduled row (the Schedule dialog's "upcoming" view
+  // and the dispatch poller both call this without a chat). Capped so a
+  // pathological table cannot return an unbounded payload.
   if (!chatId) {
-    return NextResponse.json(
-      { error: 'Query param "chatId" is required' },
-      { status: 400 }
-    )
+    const items = await db.scheduledMessage.findMany({
+      where: { status: 'pending' },
+      orderBy: { deliverAt: 'asc' },
+      take: 1000,
+    })
+    return NextResponse.json({ items })
   }
+
   const chat = await db.chat.findUnique({
     where: { id: chatId },
     select: { id: true },
