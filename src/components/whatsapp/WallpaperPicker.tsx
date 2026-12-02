@@ -28,6 +28,10 @@ import {
 } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import {
+  isNetworkFeatureAllowed,
+  networkBlockedMessage,
+} from '@/lib/privacy-settings'
+import {
   WALLPAPER_COLORS,
   WALLPAPER_PATTERNS,
   WALLPAPER_PRESETS,
@@ -425,6 +429,11 @@ export function WallpaperPicker({
     const prompt = aiPrompt.trim()
     if (prompt.length < 3 || prompt.length > 300) {
       toast.error('Describe the wallpaper in 3–300 characters')
+      return
+    }
+    // Privacy Center: AI features (or strict offline) switched off → no request.
+    if (!isNetworkFeatureAllowed('ai')) {
+      toast.error(networkBlockedMessage('ai'))
       return
     }
     setGenerating(true)

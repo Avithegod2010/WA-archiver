@@ -15,6 +15,7 @@ import {
 } from '@/components/ui/dialog'
 import type { ChatMessage } from './types'
 import { useData, useMessageNormalizer } from './data-provider'
+import { isNetworkFeatureAllowed } from '@/lib/privacy-settings'
 import { cn } from '@/lib/utils'
 
 /**
@@ -179,27 +180,32 @@ export function LocationDialog({
         // ignored offline/blocked, and never overwrites an edited label.
         const ctrl = new AbortController()
         const abort = setTimeout(() => ctrl.abort(), 2500)
-        fetch(
-          `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=16`,
-          { signal: ctrl.signal, headers: { Accept: 'application/json' } }
-        )
-          .then((r) => (r.ok ? r.json() : null))
-          .then((data: unknown) => {
-            if (cancelled || labelTouched.current || !data) return
-            const rec = data as { name?: unknown; display_name?: unknown }
-            let name: string | undefined
-            if (typeof rec.name === 'string' && rec.name.trim()) {
-              name = rec.name.trim()
-            } else if (
-              typeof rec.display_name === 'string' &&
-              rec.display_name.trim()
-            ) {
-              name = rec.display_name.split(',')[0].trim()
-            }
-            if (name) setLabel(name.slice(0, 120))
-          })
-          .catch(() => {})
-          .finally(() => clearTimeout(abort))
+        // Privacy Center: reverse geocoding is an optional external lookup.
+        if (isNetworkFeatureAllowed('externalMedia')) {
+          fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=16`,
+            { signal: ctrl.signal, headers: { Accept: 'application/json' } }
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data: unknown) => {
+              if (cancelled || labelTouched.current || !data) return
+              const rec = data as { name?: unknown; display_name?: unknown }
+              let name: string | undefined
+              if (typeof rec.name === 'string' && rec.name.trim()) {
+                name = rec.name.trim()
+              } else if (
+                typeof rec.display_name === 'string' &&
+                rec.display_name.trim()
+              ) {
+                name = rec.display_name.split(',')[0].trim()
+              }
+              if (name) setLabel(name.slice(0, 120))
+            })
+            .catch(() => {})
+            .finally(() => clearTimeout(abort))
+        } else {
+          clearTimeout(abort)
+        }
       },
       (err) => {
         if (cancelled) return

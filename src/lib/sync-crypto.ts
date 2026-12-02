@@ -36,11 +36,21 @@ export interface SyncEnvelope {
   created: string
 }
 
+/**
+ * WebCrypto accessor that works in the browser, the Capacitor WebView AND a
+ * plain Bun/Node test process (where `window` does not exist). `globalThis`
+ * is available everywhere modern WebCrypto is.
+ */
+function webCrypto(): Crypto {
+  const c =
+    (typeof globalThis !== 'undefined' ? globalThis.crypto : undefined) ??
+    (typeof window !== 'undefined' ? window.crypto : undefined)
+  if (!c?.subtle) throw new Error('WebCrypto is not available in this context')
+  return c
+}
+
 function subtle(): SubtleCrypto {
-  if (typeof window === 'undefined' || !window.crypto?.subtle) {
-    throw new Error('WebCrypto is not available in this context')
-  }
-  return window.crypto.subtle
+  return webCrypto().subtle
 }
 
 export function isSyncEnvelope(value: unknown): value is SyncEnvelope {
@@ -102,8 +112,8 @@ export async function encryptToSyncFile(
   passphrase: string
 ): Promise<string> {
   if (!passphrase) throw new Error('Passphrase is required')
-  const salt = window.crypto.getRandomValues(new Uint8Array(SALT_BYTES))
-  const iv = window.crypto.getRandomValues(new Uint8Array(IV_BYTES))
+  const salt = webCrypto().getRandomValues(new Uint8Array(SALT_BYTES))
+  const iv = webCrypto().getRandomValues(new Uint8Array(IV_BYTES))
   const key = await deriveKey(passphrase, salt, PBKDF2_ITERATIONS)
   const ct = await subtle().encrypt(
     { name: 'AES-GCM', iv: iv as unknown as BufferSource },

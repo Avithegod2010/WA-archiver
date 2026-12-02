@@ -20,6 +20,10 @@
  */
 
 import type { CloudSyncConfig } from './cloud-sync'
+import {
+  isNetworkFeatureAllowed,
+  networkBlockedMessage,
+} from './privacy-settings'
 
 export const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
 export const GDRIVE_STATE = 'wa-archiver-gdrive'
@@ -83,6 +87,12 @@ interface TokenResponse {
 async function tokenFetch(
   params: Record<string, string>
 ): Promise<TokenExchangeResult> {
+  // Privacy Center: the Drive token exchange/refresh is part of cloud sync
+  // and must not touch the network when that feature (or strict offline) is
+  // switched off.
+  if (!isNetworkFeatureAllowed('cloudSync')) {
+    throw new Error(networkBlockedMessage('cloudSync'))
+  }
   // Same-origin route first (web build); direct endpoint as device fallback.
   const tryOrder: (() => Promise<Response>)[] = [
     () =>
@@ -165,6 +175,9 @@ export async function refreshAccessToken(opts: {
 export async function ensureFreshGdriveToken(
   cfg: CloudSyncConfig
 ): Promise<CloudSyncConfig> {
+  // Privacy Center: no refresh attempt while cloud sync (or strict offline)
+  // is disabled. The provider request itself is also gated in cloud-sync.ts.
+  if (!isNetworkFeatureAllowed('cloudSync')) return cfg
   const expiresAt = cfg.gdriveTokenExpiresAt ?? 0
   const fresh = expiresAt - Date.now() > 120_000
   if (cfg.gdriveToken && fresh) return cfg

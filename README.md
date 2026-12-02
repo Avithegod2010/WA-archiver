@@ -4,7 +4,7 @@
 
 <p><strong>Open exported WhatsApp chats, play voice notes and explore chat stats on your device.</strong></p>
 
-<p><strong><a href="https://avithegod2010.github.io/WA-archiver/app/">💬 Try demo chats</a></strong> · <a href="https://github.com/Avithegod2010/WA-archiver/releases/download/v1.9.1/WA-Archiver-v1.9.1-universal-release.apk">⬇️ Download Android APK</a> · <a href="docs/user-guide.md">📖 User guide</a></p>
+<p><strong><a href="https://avithegod2010.github.io/WA-archiver/app/">💬 Try demo chats</a></strong> · <a href="https://github.com/Avithegod2010/WA-archiver/releases/latest">⬇️ Download Android APK</a> · <a href="docs/user-guide.md">📖 User guide</a></p>
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="readme-hero.png" />
@@ -25,10 +25,25 @@
 
 - 📥 **You export** — In WhatsApp, open a chat → `⋮ → More → Export chat → with media`. You get a `.zip` (or `.txt`).
 - 💬 **You drop it in** — WA Archiver reads the export and shows it in a familiar, polished chat interface: bubbles, replies, reactions, photos, voice notes, documents, locations.
-- 🔒 **It stays yours** — Everything is stored in a local SQLite database on your own device. No server, no login, no analytics. Optional AI features use *your own* key and talk straight to Google.
+- 🔒 **It stays yours** — Everything is stored in a local SQLite database on your own device. No server, no login, no telemetry. Optional AI features use *your own* key and talk straight to Google.
 
 > 💡 **No export at hand?** Click **Try demo chats** on first launch and explore a
 > fully-populated app in one second — no import needed.
+
+## 🆕 What's new in 1.9.2
+
+Released **2026-12-03** — a security and privacy update:
+
+- **Settings → Privacy & Security** — check lock status, switch off any optional
+  network feature (AI, cloud sync, link previews, updates, voice-model downloads,
+  external media/maps), or use one strict offline switch.
+- **Encrypted manual transfer** — "Create encrypted transfer file" replaces the
+  old pairing codes, which are now refused. If you used a v1.9.0/1.9.1 pairing
+  code, rotate the credentials it contained.
+- **Release verification** — tagged releases include `SHA256SUMS.txt` and a
+  CycloneDX SBOM; release APKs are signed with no debug fallback.
+
+No telemetry; optional network features can be disabled in Privacy & Security.
 
 ## 📸 Screenshots
 
@@ -55,7 +70,7 @@
 | 📊 | **Understanding** | Cross-chat Insights dashboard · per-chat stats · **Year in Review rewind** · storage breakdown · "On this day" memories |
 | ✍️ | **Messaging** | Send messages, photos, audio, docs & polls · scheduled messages · simulated replies in demo chats |
 | 🤖 | **AI toolbox** | Translate · explain slang & context · ask AI about the chat · chat TL;DR · AI-generated wallpapers |
-| 🔐 | **Privacy** | Server-verified **PIN App Lock** (4–8 digits) · local SQLite storage · nothing phones home |
+| 🔐 | **Privacy** | **PIN App Lock** (4–8 digits) · local SQLite storage · no telemetry · per-feature network switches + strict offline in Privacy & Security |
 | 📦 | **Getting data out** | Export to `.txt` / `.zip` / standalone offline `.html` · full JSON backup · print |
 | 📱 | **Experience** | Installable PWA · **17 themes with matched light/dark palettes** · bubble styles & density · wallpapers studio · text size & font settings · keyboard shortcuts |
 
@@ -130,8 +145,10 @@ and drop the `.zip` into the import panel.
 ## 📱 Android app (offline APK)
 
 The whole app — UI, on-device SQLite, search, stats, lock, backups — is bundled
-into a single installable APK. **No internet required, ever** (AI tools are the
-only optional online bits).
+into a single installable APK. **Core use needs no internet**: import, reading,
+search, stats, export and on-device transcription work in airplane mode.
+Optional network features (AI, cloud sync, link previews, update checks,
+voice-model download) can be switched off in Settings → Privacy & Security.
 
 **📥 Download:** Go to the [**Releases**](https://github.com/Avithegod2010/WA-archiver/releases) page →
 
@@ -183,13 +200,21 @@ intermediary server. No key? Everything else keeps working.
 
 - Chats, media and settings live in a local SQLite database (`db/` on server
   installs, OPFS-persisted SQLite on the Android app).
-- **Zero telemetry.** The app makes exactly two kinds of network calls: the AI
-  actions you explicitly trigger, and link previews — both optional.
+- **No telemetry, analytics, ads or tracking.** A few optional features do
+  reach the network: the daily GitHub Releases update check, link previews via
+  the app's own server, Gemini AI with your own key, cloud sync of encrypted
+  backups, the one-time ~45 MB voice-model download, and favicons/maps. Every
+  one can be disabled in Settings → Privacy & Security, including a strict
+  offline switch; self-hosted servers can set `WA_OFFLINE=1`.
 - App Lock is a 4–8 digit PIN verified server-side (your machine) with an
   httpOnly cookie session (Secure flag on HTTPS). PIN guessing is throttled
   (5 wrong attempts → 15-minute lockout), and a network client cannot reset
   your lock — recovery needs the current PIN, server-local access, or the
   operator's `WA_LOCK_RESET_TOKEN`.
+- **App lock ≠ encrypted backup ≠ encryption at rest.** Encrypted backups and
+  transfer files use a passphrase you choose (PBKDF2-SHA256 + AES-GCM-256);
+  the passphrase is never stored in the file. Legacy v1.9 pairing codes are
+  refused — rotate credentials if you used one.
 - Security policy: see [docs/SECURITY.md](docs/SECURITY.md) and
   [docs/offline-architecture.md](docs/offline-architecture.md) for the design decisions.
 
@@ -233,6 +258,7 @@ intermediary server. No key? Everything else keeps working.
 - [x] ~~Message editing / unsend with "edited" tags~~ *(v1.8)*
 - [x] ~~Export round-trip: location, contact, poll, deleted + scheduled sends~~ *(v1.8.1)*
 - [x] ~~Cloud-ready persistence: WebDAV / Google Drive / S3 sync, auto-push, snapshot history (all E2EE)~~ *(v1.8–1.8.1)*
+- [x] ~~Privacy & Security center, encrypted manual transfer, release verification~~ *(v1.9.2)*
 - [ ] One-bundle multi-device transfer
 
 ---
@@ -240,8 +266,10 @@ intermediary server. No key? Everything else keeps working.
 ## ❓ FAQ
 
 **Is my data uploaded anywhere?**
-No. Imports are parsed on your machine and stored in a local database. The only
-optional network calls are AI features (your key → Google) and link previews.
+No. Imports are parsed on your machine and stored in a local database. There is
+no telemetry; a few optional features can reach the network — AI (your key →
+Google), cloud sync of encrypted backups, link previews, update checks and the
+one-time voice-model download — all switchable in Settings → Privacy & Security.
 
 **Do I need a Gemini API key?**
 No — it's optional. Without a key, everything except the AI toolbox works fully
@@ -256,7 +284,10 @@ respective owner.
 **Are the APK builds signed?**
 Yes — every `v*` tag triggers a signed release APK in GitHub Actions
 (see [Releases](https://github.com/Avithegod2010/WA-archiver/releases));
-pushes to `main` publish a rolling pre-release build.
+pushes to `main` publish a rolling pre-release build. Release builds fail
+without the signing keystore, CI rejects debug-signed APKs, and tagged
+releases include `SHA256SUMS.txt` and a CycloneDX SBOM — verify the checksum
+before installing.
 
 **Does it work on iPhone?**
 Not as an app — iOS doesn't allow sideloading APKs. The PWA runs in any mobile

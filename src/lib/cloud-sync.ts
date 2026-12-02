@@ -47,6 +47,10 @@ import {
   planSnapshot,
   rebuildFullFromChain,
 } from './sync-delta'
+import {
+  isNetworkFeatureAllowed,
+  networkBlockedMessage,
+} from '@/lib/privacy-settings'
 import { ensureFreshGdriveToken } from './gdrive-oauth'
 
 const CONFIG_KEY = 'wa-viewer:cloud-sync'
@@ -160,6 +164,16 @@ export function getCloudSyncConfig(): CloudSyncConfig | null {
 export function saveCloudSyncConfig(cfg: CloudSyncConfig): void {
   if (typeof window === 'undefined') return
   window.localStorage.setItem(CONFIG_KEY, JSON.stringify(cfg))
+}
+
+/** Remove every saved provider credential + passphrase from this device. */
+export function forgetCloudSyncConfig(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.removeItem(CONFIG_KEY)
+  } catch {
+    /* storage unavailable */
+  }
 }
 
 function providerOf(cfg: CloudSyncConfig): CloudProvider {
@@ -584,8 +598,13 @@ async function request(
   payload?: string,
   target?: string
 ): Promise<ProxyResponse> {
+  // Privacy Center — every cloud operation (test / push / pull / list /
+  // snapshot) funnels through here, so one guard covers the whole feature.
+  if (!isNetworkFeatureAllowed('cloudSync')) {
+    return { ok: false, error: networkBlockedMessage('cloudSync') }
+  }
   // Google Drive refresh-token flow (v1.9): rotate the access token when it
-  // is (about to be) expired — the caller persists the returned config.
+  // is (about to be) expired - the caller persists the returned config.
   if (providerOf(cfg) === 'gdrive') {
     cfg = await ensureFreshGdriveToken(cfg)
   }

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WA Archiver — your exported chats, beautiful & private</title>
-<meta name="description" content="Read, explore and enrich your exported WhatsApp chats. Local-first, no account, no cloud, no tracking. Android APK + PWA with AI toolbox.">
+<meta name="description" content="Read, explore and enrich your exported WhatsApp chats. Local-first, no account, no telemetry, no tracking. Android APK + PWA with AI toolbox.">
 <meta property="og:title" content="WA Archiver — your exported chats, beautiful & private">
 <meta property="og:description" content="Local-first WhatsApp chat exports viewer with AI toolbox, voice notes, stats and app lock.">
 <meta property="og:type" content="website">
@@ -136,7 +136,7 @@
   <div class="bub" style="width:110px;height:44px;bottom:60px;left:14%"></div>
   <div class="bub" style="width:130px;height:46px;bottom:110px;right:15%"></div>
   <div class="wrap">
-    <span class="pill">🔒 100% local · no account · no cloud</span>
+    <span class="pill">🔒 Local-first · no account · no telemetry</span>
     <h1>Your exported WhatsApp chats,<br><em>beautiful &amp; readable again.</em></h1>
     <p class="sub">Drop a chat export (<span style="font-family:monospace">.zip</span> or <span style="font-family:monospace">.txt</span>) and get a familiar, polished chat experience — with search, stats, voice notes, reactions and an optional AI toolbox. Everything stays on your device.</p>
     <div class="hero-cta">
@@ -184,9 +184,9 @@
 
 <div class="strip">
   <div class="wrap strip-in">
-    <div><b>🔒 Zero telemetry</b><br><span>No analytics, no trackers, no network calls unless you trigger AI</span></div>
+    <div><b>🔒 Zero telemetry</b><br><span>No analytics or trackers. Optional network features can be switched off in Privacy &amp; Security</span></div>
     <div><b>🗄️ Local SQLite</b><br><span>Chats and media live in an on-device database</span></div>
-    <div><b>🔑 You hold the keys</b><br><span>PIN App Lock verified locally with an httpOnly session</span></div>
+    <div><b>🔑 You hold the keys</b><br><span>PIN App Lock with a hashed PIN and throttled attempts</span></div>
   </div>
 </div>
 
@@ -211,7 +211,7 @@
     <div class="faq">
       <details>
         <summary><span class="q-ico">🔒</span>Is my data uploaded anywhere?</summary>
-        <p>No. Parsing, storage and search happen entirely in your browser or on your device — there is no account and no server. The only optional network calls are AI features you trigger yourself with your own key.</p>
+        <p>No. Parsing, storage and search happen on your device — no account, no vendor backend and no telemetry. A few optional features can reach the network (AI with your key, cloud sync of encrypted backups, link previews, update checks, model downloads) and every one can be switched off in Settings → Privacy &amp; Security.</p>
       </details>
       <details>
         <summary><span class="q-ico">✈️</span>Does it work offline?</summary>
@@ -227,7 +227,7 @@
       </details>
       <details>
         <summary><span class="q-ico">📱</span>Android app vs web app?</summary>
-        <p>They're the same app, v1.5.0. The APK is the offline-first packaged build, while the web app installs as a PWA straight from your browser.</p>
+        <p>They're the same app, v1.9.2. The APK is the offline-first packaged build, while the web app installs as a PWA straight from your browser.</p>
       </details>
       <details>
         <summary><span class="q-ico">💚</span>Is it free / open source?</summary>
@@ -259,7 +259,7 @@ cp .env.example .env && bun run db:push
       <div class="apk-num">📱</div>
       <div class="apk-txt">
         <h3 style="font-size:19px;margin-bottom:6px">Android app — fully offline</h3>
-        <p>The entire app ships inside one APK: UI, on-device SQLite, search, stats and lock. Grab it from Releases — every versioned tag gets a signed APK, and a rolling <span style="font-family:monospace">latest</span> build is refreshed on every push.</p>
+        <p>The entire app ships inside one APK: UI, on-device SQLite, search, stats and lock. Grab it from Releases — every versioned tag gets a signed APK with SHA256SUMS.txt and an SBOM, and a rolling <span style="font-family:monospace">latest</span> build is refreshed on every push.</p>
       </div>
       <a class="btn btn-primary" href="https://github.com/Avithegod2010/WA-archiver/releases/latest">Download ⬇</a>
     </div>

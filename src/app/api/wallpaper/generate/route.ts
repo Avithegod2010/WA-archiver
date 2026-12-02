@@ -77,6 +77,21 @@ export async function POST(req: Request) {
   const denied = await assertAppUnlocked(req)
   if (denied) return denied
 
+  // Wallpaper generation is an AI/network feature: honour the client's
+  // Privacy Center AI switch and the operator's offline mode.
+  if (
+    req.headers.get('x-wa-ai-disabled') === '1' ||
+    process.env.WA_OFFLINE === '1'
+  ) {
+    return NextResponse.json(
+      {
+        error:
+          'AI wallpaper generation is turned off. Enable AI features in Settings → Privacy & Security (or unset WA_OFFLINE).',
+      },
+      { status: 403 }
+    )
+  }
+
   // ---- Validate the prompt (cheap checks first, no quota consumed) ---------
   let raw: unknown
   try {

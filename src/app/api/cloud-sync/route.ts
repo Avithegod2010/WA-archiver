@@ -352,6 +352,15 @@ export async function POST(req: NextRequest) {
   const denied = await assertAppUnlocked(req)
   if (denied) return denied
 
+  // Operator offline mode — a self-hosted instance must not act as a proxy to
+  // third-party storage when the owner has declared the machine offline.
+  if (process.env.WA_OFFLINE === '1') {
+    return NextResponse.json(
+      { ok: false, error: 'Cloud sync is disabled by WA_OFFLINE=1 on this server' },
+      { status: 403 }
+    )
+  }
+
   let body: Body
   try {
     body = await req.json()

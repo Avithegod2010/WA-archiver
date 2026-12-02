@@ -64,10 +64,33 @@ const nextConfig: NextConfig = isApkExport
       // (security audit, v1.0.1). Static/APK export has no server, so
       // headers only apply to the hosted/dev build.
       async headers() {
+        // CSP: no remote scripts, no plugins, no framing. Inline script/style
+        // are still required by Next's bootstrap and the pre-paint theme
+        // script; WebAssembly is needed by sql.js and the on-device ASR.
+        // Remote https is allowed for images/media/connections because link
+        // previews, favicons and (device mode) direct Gemini/cloud calls are
+        // documented, user-controlled network exceptions.
+        const dev = process.env.NODE_ENV !== "production";
+        const csp = [
+          "default-src 'self'",
+          `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'${dev ? " 'unsafe-eval'" : ""}`,
+          "style-src 'self' 'unsafe-inline'",
+          "img-src 'self' data: blob: https:",
+          "media-src 'self' data: blob:",
+          "font-src 'self' data:",
+          "connect-src 'self' https:",
+          "worker-src 'self' blob:",
+          "frame-src 'none'",
+          "object-src 'none'",
+          "base-uri 'self'",
+          "form-action 'self'",
+          "frame-ancestors 'none'",
+        ].join("; ");
         return [
           {
             source: "/(.*)",
             headers: [
+              { key: "Content-Security-Policy", value: csp },
               { key: "X-Content-Type-Options", value: "nosniff" },
               { key: "X-Frame-Options", value: "DENY" },
               {

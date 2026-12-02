@@ -43,7 +43,7 @@ included) and read them in a familiar, polished WhatsApp-style interface.
 **Full description:**
 
 WA Archiver turns your exported WhatsApp chats into a beautiful,
-private reading experience — no account, no cloud, no tracking.
+private reading experience — no account, no telemetry, no tracking.
 
 - Import in seconds: drop the export zip you already have; preview before
   import; multiple chats at once; media included

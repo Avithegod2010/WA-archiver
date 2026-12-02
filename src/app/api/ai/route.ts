@@ -47,6 +47,22 @@ export async function POST(req: NextRequest) {
   const denied = await assertAppUnlocked(req)
   if (denied) return denied
 
+  // Privacy Center / operator offline mode. The client marks a disabled AI
+  // feature; WA_OFFLINE=1 covers self-hosted installs (no client preference
+  // reaches the server, so the operator gets an environment switch).
+  if (
+    req.headers.get('x-wa-ai-disabled') === '1' ||
+    process.env.WA_OFFLINE === '1'
+  ) {
+    return NextResponse.json(
+      {
+        error:
+          'AI features are turned off. Enable them in Settings → Privacy & Security (or unset WA_OFFLINE on the server).',
+      },
+      { status: 403 }
+    )
+  }
+
   // Rate limit — AI calls are expensive (server provider cost + latency).
   if (isRateLimited(clientIpOf(req), RATE_LIMIT, RATE_WINDOW_MS)) {
     return NextResponse.json(

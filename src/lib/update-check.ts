@@ -15,6 +15,7 @@
  */
 
 import { APP_VERSION, RELEASES_URL } from '@/lib/version'
+import { isNetworkFeatureAllowed } from '@/lib/privacy-settings'
 
 const LAST_CHECK_KEY = 'wa-viewer:update-last-check'
 const SEEN_TAG_KEY = 'wa-viewer:update-seen-tag'
@@ -66,6 +67,8 @@ function read(key: string): string | null {
  */
 export async function checkForUpdate(force = false): Promise<UpdateInfo | null> {
   if (typeof window === 'undefined') return null
+  // Privacy Center: a disabled update check must not touch the network at all.
+  if (!isNetworkFeatureAllowed('updateChecks')) return null
   if (!force) {
     const last = Number(read(LAST_CHECK_KEY) ?? 0)
     if (last && Date.now() - last < CHECK_INTERVAL_MS) return null
@@ -128,6 +131,7 @@ export interface ApkDownload {
  */
 export async function fetchApkDownloadUrl(): Promise<ApkDownload | null> {
   if (typeof window === 'undefined') return null
+  if (!isNetworkFeatureAllowed('updateChecks')) return null
   try {
     if (!navigator.onLine) return null
     const res = await fetch(REPO_API, {

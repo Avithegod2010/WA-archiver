@@ -8,8 +8,9 @@
  * SSR-safe: every storage access is guarded with `typeof window`.
  */
 
-export const AI_KEY_STORAGE = 'wa-viewer:ai-key'
+import { isNetworkFeatureAllowed } from './privacy-settings'
 
+export const AI_KEY_STORAGE = 'wa-viewer:ai-key'
 /** Reads the stored Gemini API key ('' when none / storage unavailable). */
 export function getGeminiKey(): string {
   if (typeof window === 'undefined') return ''
@@ -37,6 +38,9 @@ export function setGeminiKey(key: string): void {
  * otherwise `{}` so the server uses its built-in provider.
  */
 export function aiHeaders(): Record<string, string> {
+  // Privacy Center — AI switched off means the request never carries a key
+  // and the server refuses it with a readable error.
+  if (!isNetworkFeatureAllowed('ai')) return { 'x-wa-ai-disabled': '1' }
   const key = getGeminiKey()
   return key ? { 'x-gemini-key': key } : {}
 }

@@ -19,6 +19,7 @@
  */
 
 import type { ScheduledItem } from './data/types'
+import { Capacitor } from '@capacitor/core'
 import { fireScheduledCheck } from '@/components/whatsapp/ScheduledDispatchPoller'
 
 const TRACK_KEY = 'wa-viewer:sched-notif-ids'
@@ -26,11 +27,17 @@ const CHANNEL_ID = 'scheduled-messages'
 
 export function isNativePlatform(): boolean {
   if (typeof window === 'undefined') return false
+  // `window.Capacitor` exists in the BROWSER too as soon as @capacitor/core is
+  // imported, so its presence is not a native signal (v1.9.2 fix: the PWA used
+  // to call the LocalNotifications plugin on web and log an unhandled error).
+  // Capacitor.isNativePlatform() is the authoritative check.
   const ua = window.navigator.userAgent ?? ''
   if (/capacitor/i.test(ua)) return true
-  // Capacitor 8 also injects CapacitorCookies/native bridge markers — the
-  // UA check covers the stock Android WebView case well enough.
-  return Boolean((window as unknown as Record<string, unknown>).Capacitor)
+  try {
+    return Capacitor.isNativePlatform()
+  } catch {
+    return false
+  }
 }
 
 /** Stable 32-bit notification id from the row id. */

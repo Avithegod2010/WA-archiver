@@ -1,24 +1,26 @@
 name: Build Android APK
 
-# Builds a ready-to-install STANDALONE APK and attaches it to GitHub Releases:
-#   • push a tag (v1.2.3…)    → versioned Release with SIGNED release APKs + AAB
-#   • push to main            → refreshes the rolling "latest" pre-release (debug APK)
-#   • workflow_dispatch       → refreshes the rolling "latest" pre-release
+# Builds an installable STANDALONE APK:
+#   • push a tag (v1.2.3…)    → versioned Release with SIGNED release APKs + AAB,
+#                               SHA-256 checksums, an SBOM and a signing report
+#   • push to main            → refreshes the rolling "latest" PRE-release and
+#                               is clearly labelled as a debug build
+#   • workflow_dispatch       → same as a main push
 #
-# Signing: tags build `assembleRelease bundleRelease` signed with the
-# KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEYSTORE_ALIAS Actions secrets (see
-# android/app/build.gradle). If the secrets are absent the release build falls
-# back to the debug key, so the pipeline never breaks. main pushes build the
-# plain debug APK.
+# Signing (v1.9.2): tag builds REQUIRE the KEYSTORE_BASE64 /
+# KEYSTORE_PASSWORD / KEYSTORE_ALIAS secrets. There is no debug-key fallback
+# for a release: if signing material is missing or the produced APK is not
+# signed by the expected certificate, the job fails instead of publishing an
+# artifact that anyone could rebuild and sign over.
 #
-# Tag releases attach BOTH formats:
+# Tag releases attach:
 #   • APKs (universal + per-ABI) — sideload / GitHub / IzzyOnDroid installs
-#   • .aab App Bundle — Google Play upload; Play does the per-device
-#     splitting (ABI, density, language) itself, usually smaller downloads.
+#   • .aab App Bundle — Google Play upload
+#   • SHA256SUMS.txt — integrity check for every artifact
+#   • sbom-cyclonedx.json — dependency inventory for the web bundle
 #
 # The APK bundles the whole web app (static export) and the on-device SQLite
-# database — it works with no internet and no hosted URL. Users download it
-# from the Releases page, not from CI logs.
+# database — it works with no internet and no hosted URL.
 
 on:
   workflow_dispatch:
@@ -29,16 +31,25 @@ on:
 permissions:
   contents: write
 
+env:
+  # The certificate fingerprint of the official signing identity. Fill this
+  # once (see docs/launch-checklist.md) so an accidental re-key fails the
+  # build instead of silently shipping an incompatible update. Empty = skip
+  # the pin, but the signing report is always printed and attached.
+  EXPECTED_CERT_SHA256: ''
+
 jobs:
   apk:
-    name: Build debug APK
+    name: Build APK
     runs-on: ubuntu-latest
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          # Full history + tags — the release step computes the previous tag
-          # for the "Full changelog" compare link.
+          # Full history + tags — version-code monotonicity and the release
+          # "Full changelog" compare link need previous tags.
           fetch-depth: 0
 
       - name: Set up Bun
@@ -47,9 +58,8 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      # Phase 3: the APK no longer points at a hosted URL — it BUNDLES the
-      # app. This static-exports the frontend into capacitor-web/ (device
-      # transport only; API routes are excluded from the bundle on purpose).
+      # Static-export the frontend into capacitor-web/ (device transport only;
+      # API routes are excluded from the bundle on purpose).
       - name: Build web bundle (static export)
         run: bun run build:capacitor
 
@@ -62,76 +72,144 @@ jobs:
       - name: Sync Capacitor (web assets + config into Android)
         run: bunx cap sync android
 
-      - name: Prepare signing key (versioned releases only)
+      - name: Verify version metadata (tag builds)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          APP_VERSION=$(grep -oP "APP_VERSION\s*=\s*'\K[0-9.]+" src/lib/version.ts)
+          GRADLE_VERSION=$(grep -oP 'versionName\s+"\K[0-9.]+' android/app/build.gradle | head -1)
+          for v in "$PKG_VERSION" "$APP_VERSION" "$GRADLE_VERSION"; do
+            if [ "$v" != "$TAG_VERSION" ]; then
+              echo "::error::Version mismatch: tag=$TAG_VERSION package.json=$PKG_VERSION version.ts=$APP_VERSION gradle=$GRADLE_VERSION"
+              exit 1
+            fi
+          done
+          echo "Version metadata consistent: $TAG_VERSION"
+
+      - name: Verify monotonic versionCode (tag builds)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          CUR=$(grep -oP 'versionCode\s+\K[0-9]+' android/app/build.gradle | head -1)
+          PREV_TAG=$(git describe --tags --abbrev=0 "${GITHUB_REF}^" 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ]; then
+            PREV=$(git show "$PREV_TAG:android/app/build.gradle" 2>/dev/null | grep -oP 'versionCode\s+\K[0-9]+' | head -1 || true)
+            if ! [[ "$PREV" =~ ^[0-9]+$ ]]; then
+              echo "::warning::Could not read versionCode from $PREV_TAG — skipping monotonic check"
+              PREV=0
+            fi
+            echo "versionCode: $PREV_TAG=$PREV → this tag=$CUR"
+            if [ "$CUR" -le "$PREV" ]; then
+              echo "::error::versionCode must increase monotonically ($CUR <= $PREV)"
+              exit 1
+            fi
+          else
+            echo "No previous tag — versionCode $CUR accepted"
+          fi
+
+      - name: Prepare signing key (tag builds only)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/whatsapp-viewer.keystore"
-            echo "KEYSTORE_PATH=$RUNNER_TEMP/whatsapp-viewer.keystore" >> "$GITHUB_ENV"
-            echo "KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
-            echo "KEYSTORE_ALIAS=${{ secrets.KEYSTORE_ALIAS }}" >> "$GITHUB_ENV"
-            echo "Signing key ready (release build will be signed)."
-          else
-            echo "KEYSTORE_BASE64 secret not set — release APK will use the debug key."
+          set -euo pipefail
+          if [ -z "${KEYSTORE_B64}" ] || [ -z "${KEYSTORE_PASSWORD}" ] || [ -z "${KEYSTORE_ALIAS}" ]; then
+            echo "::error::Release signing secrets are missing (KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEYSTORE_ALIAS). Refusing to build a release APK without the official signing identity."
+            exit 1
           fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          {
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "KEYSTORE_ALIAS=$KEYSTORE_ALIAS"
+          } >> "$GITHUB_ENV"
+          echo "Signing key staged (contents never printed)."
 
       - name: Build APK + AAB (Gradle)
         run: |
+          set -euo pipefail
           cd android
           chmod +x gradlew
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            # bundleRelease → Play Store App Bundle (.aab), signed with the
-            # same release key. One artifact; Play splits per device itself.
             ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
           else
             ./gradlew assembleDebug --no-daemon --stacktrace
           fi
 
-      - name: Name the APKs (universal + per-ABI)
+      - name: Signing verification + artifact collection
         id: apk
         run: |
+          set -euo pipefail
           VERSION=$(node -p "require('./package.json').version")
           mkdir -p apk-out
+
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            # ABI splits (v1.6.0): assembleRelease emits one APK per ABI plus
-            # the universal build. Attach all of them to the versioned Release.
             SRC_DIR=android/app/build/outputs/apk/release
-            if [ -z "$(ls "$SRC_DIR"/*.apk 2>/dev/null)" ]; then
-              echo "Release APKs missing — falling back to debug APKs"
-              SRC_DIR=android/app/build/outputs/apk/debug
+            APKS=("$SRC_DIR"/*.apk)
+            if [ ! -e "${APKS[0]}" ]; then
+              echo "::error::No release APK was produced. Refusing to fall back to a debug-signed build."
+              exit 1
             fi
-            for f in "$SRC_DIR"/*.apk; do
-              base=$(basename "$f")   # app-universal-release.apk | app-arm64-v8a-release.apk | …
-              variant=${base#app-}    # universal-release.apk | arm64-v8a-release.apk | …
-              variant=${variant%.apk} # universal-release    | arm64-v8a-release    | …
+
+            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+            if [ -z "$APKSIGNER" ]; then
+              echo "::error::apksigner not found in the Android SDK build-tools"
+              exit 1
+            fi
+
+            mkdir -p signing-report
+            for f in "${APKS[@]}"; do
+              base=$(basename "$f")
+              # Debug-signed artifacts must never be published as a release.
+              if "$APKSIGNER" verify --print-certs "$f" | grep -qi 'Android Debug'; then
+                echo "::error::$base is debug-signed — aborting the release"
+                exit 1
+              fi
+              "$APKSIGNER" verify --print-certs "$f" > "signing-report/${base}.txt"
+              CERT_SHA=$("$APKSIGNER" verify --print-certs "$f" | grep -oP 'SHA-256 digest: \K[0-9a-f]+' | head -1)
+              if [ -z "$CERT_SHA" ]; then
+                echo "::error::$base has no readable signing certificate"
+                exit 1
+              fi
+              if [ -n "${EXPECTED_CERT_SHA256}" ] && [ "$CERT_SHA" != "${EXPECTED_CERT_SHA256}" ]; then
+                echo "::error::$base signed by $CERT_SHA, expected $EXPECTED_CERT_SHA256 — refusing to publish"
+                exit 1
+              fi
+              variant=${base#app-}
+              variant=${variant%.apk}
               cp "$f" "apk-out/WA-Archiver-${GITHUB_REF#refs/tags/}-${variant}.apk"
             done
-            # Play Store App Bundle — attach alongside the APKs when present.
+
             AAB_SRC=android/app/build/outputs/bundle/release/app-release.aab
             if [ -f "$AAB_SRC" ]; then
               cp "$AAB_SRC" "apk-out/WA-Archiver-${GITHUB_REF#refs/tags/}-release.aab"
-              echo "App Bundle attached: WA-Archiver-${GITHUB_REF#refs/tags/}-release.aab"
             else
-              echo "::warning::No signed .aab found — skipping Play Bundle artifact"
+              echo "::error::No signed .aab produced"
+              exit 1
             fi
+
+            # SBOM for the web bundle (CycloneDX, free/open-source generator).
+            npm install --package-lock-only --ignore-scripts --silent
+            npx --yes @cyclonedx/cyclonedx-npm@2 --output-file apk-out/sbom-cyclonedx.json --output-format json
           else
-            # Rolling "latest" build: only the universal debug APK keeps the
-            # pre-release tidy (per-ABI debug builds add noise, not value).
             SRC=android/app/build/outputs/apk/debug/app-universal-debug.apk
             [ -f "$SRC" ] || SRC=android/app/build/outputs/apk/debug/app-debug.apk
             [ -f "$SRC" ] || SRC=$(ls android/app/build/outputs/apk/debug/*universal*.apk 2>/dev/null | head -1)
             cp "$SRC" "apk-out/WA-Archiver-v${VERSION}-debug-${GITHUB_SHA::7}.apk"
           fi
-          ls -la apk-out
+
+          # SHA-256 checksums for every artifact we are about to publish.
+          ( cd apk-out && sha256sum * > SHA256SUMS.txt )
+          cat apk-out/SHA256SUMS.txt
           echo "dir=apk-out" >> "$GITHUB_OUTPUT"
 
       # Tag builds: pull the body of this version's section out of
       # CHANGELOG.md (Keep-a-Changelog: "## [1.4.0] — 2026-10-19" … until the
-      # next "## [" heading) so the GitHub Release shows the real changelog
-      # instead of a generic "Full Changelog" link. Empty output (no matching
-      # section) → the release step falls back to --generate-notes.
+      # next "## [" heading) so the GitHub Release shows the real changelog.
       - name: Extract release notes from CHANGELOG
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -142,7 +220,6 @@ jobs:
             found && /^## \[/ { exit }
             found { print }
           ' CHANGELOG.md > release-notes.md || true
-          # Trim leading/trailing blank lines; the body stays verbatim.
           sed -i -e '/./,$!d' release-notes.md
           sed -i -e ':a' -e '/^[[:space:]]*$/{$d;N;ba' -e '}' release-notes.md
           if [[ -s release-notes.md ]]; then
@@ -150,17 +227,17 @@ jobs:
           else
             echo "No CHANGELOG section for $VERSION — release will use auto-generated notes"
           fi
-          # "Full changelog" compare link (diff preview) under the notes body.
           PREV_TAG=$(git describe --tags --abbrev=0 "${GITHUB_REF}^" 2>/dev/null || true)
           if [[ -n "$PREV_TAG" && "$PREV_TAG" != "$GITHUB_REF" ]]; then
             {
               echo ''
               echo "**Full changelog:** https://github.com/$GITHUB_REPOSITORY/compare/$PREV_TAG...${GITHUB_REF#refs/tags/}"
+              echo ''
+              echo "**Verify your download:** compare against \`SHA256SUMS.txt\` attached below."
             } >> release-notes.md
-            echo "Compare link appended: $PREV_TAG → ${GITHUB_REF#refs/tags/}"
           fi
 
-      - name: Attach APKs to GitHub Release
+      - name: Attach artifacts to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -168,11 +245,16 @@ jobs:
           APK_DIR="${{ steps.apk.outputs.dir }}"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
-            echo "Attaching $(ls "$APK_DIR" | wc -l) APK(s) to versioned release $TAG"
-            # Prefer the CHANGELOG section for this version (release-notes.md,
-            # written by the extract step above); fall back to GitHub's
-            # auto-generated notes when there is no matching entry.
-            if [[ -s release-notes.md ]]; then
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              # Re-run of a partially failed tag workflow: replace assets and
+              # notes atomically instead of failing on "release already exists".
+              gh release upload "$TAG" "$APK_DIR"/* --clobber
+              if [[ -s release-notes.md ]]; then
+                gh release edit "$TAG" --title "WA Archiver $TAG" --notes-file release-notes.md
+              else
+                gh release edit "$TAG" --title "WA Archiver $TAG" --generate-notes
+              fi
+            elif [[ -s release-notes.md ]]; then
               gh release create "$TAG" \
                 --title "WA Archiver $TAG" \
                 --notes-file release-notes.md \
@@ -185,19 +267,16 @@ jobs:
             fi
           else
             TAG="latest"
-            TITLE="Latest APK (auto-build)"
+            TITLE="Latest APK (auto-build, debug-signed)"
             NOTES=$(printf '%s\n' \
-              "Automated APK build of commit \`$GITHUB_SHA\` ($(date -u +'%Y-%m-%d %H:%M UTC'))." \
+              "Automated **debug** APK build of commit \`$GITHUB_SHA\` ($(date -u +'%Y-%m-%d %H:%M UTC'))." \
+              "" \
+              "This is a development build signed with the Android debug key — it cannot update a stable install." \
+              "For stable, signed builds use the [versioned releases](https://github.com/${GITHUB_REPOSITORY}/releases)." \
               "" \
               "**Install:** download the APK below → allow \"install unknown apps\" for your browser → open the APK." \
-              "" \
-              "- Works fully offline — chats live on-device, voice notes transcribe on the phone." \
-              "- AI tools are optional: add your own free [Gemini API key](https://aistudio.google.com/apikey) in Settings → AI." \
-              "" \
-              "> This rolling release is overwritten on every push to \`main\`." \
-              "> For stable builds, check the [versioned releases](https://github.com/${GITHUB_REPOSITORY}/releases).")
+              "Verify it against \`SHA256SUMS.txt\`.")
             if gh release view "$TAG" >/dev/null 2>&1; then
-              # purge stale APK assets so the rolling release keeps only the newest build
               gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[].name' 2>/dev/null |
                 while IFS= read -r asset; do
                   [ -n "$asset" ] && gh release delete-asset "$TAG" "$asset" -y || true
@@ -213,7 +292,7 @@ jobs:
             fi
           fi
 
-      - name: Upload APK artifact (short-lived convenience copy)
+      - name: Upload artifacts (short-lived convenience copy)
         uses: actions/upload-artifact@v7
         with:
           name: whatsapp-viewer-apk

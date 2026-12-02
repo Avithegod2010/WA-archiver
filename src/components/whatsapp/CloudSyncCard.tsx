@@ -89,6 +89,7 @@ import {
   looksLikeSyncFile,
 } from '@/lib/sync-crypto'
 import { isDeltaEnvelope } from '@/lib/sync-delta'
+import { isNetworkFeatureAllowed } from '@/lib/privacy-settings'
 import {
   buildConsentUrl,
   defaultRedirectUri,
@@ -211,6 +212,8 @@ export function CloudSyncCard({
   useEffect(() => {
     const code = readOAuthRedirectCode()
     if (!code) return
+    // Privacy Center: do not finish an OAuth handshake while cloud sync is off.
+    if (!isNetworkFeatureAllowed('cloudSync')) return
     const cfg = getCloudSyncConfig()
     const clientId = cfg?.gdriveClientId ?? gdriveClientId.trim()
     const clientSecret = cfg?.gdriveClientSecret ?? gdriveClientSecret.trim()
@@ -335,7 +338,9 @@ export function CloudSyncCard({
   })
 
   /** Restore pipeline — identical to SyncVaultCard's import path. */
-  const restoreJson = async (json: string) => {
+  const restoreJsonCore = async (
+    json: string
+  ): Promise<{ chats: number; messages: number }> => {
     const restored = new File([json], 'cloud-restore.json', {
       type: 'application/json',
     })
@@ -360,6 +365,11 @@ export function CloudSyncCard({
       created = out?.chatsCreated ?? 0
       imported = out?.messagesImported ?? 0
     }
+    return { chats: created, messages: imported }
+  }
+
+  const restoreJson = async (json: string) => {
+    const { chats: created, messages: imported } = await restoreJsonCore(json)
     toast.success(
       `Restored from cloud · ${created} chat${created === 1 ? '' : 's'} · ${imported.toLocaleString()} message${imported === 1 ? '' : 's'}`
     )
@@ -1503,36 +1513,16 @@ export function CloudSyncCard({
       <TransferDialog
         open={transferOpen}
         onOpenChange={setTransferOpen}
-        buildConfig={() => ({
-          ...currentConfig(),
-          syncPassphrase:
-            passphrase || saved?.syncPassphrase || '',
-        })}
-        passphrase={passphrase || saved?.syncPassphrase || ''}
-        onAdopted={(cfg) => {
-          setProvider(cfg.provider ?? 'webdav')
-          setUrl(cfg.url)
-          setUsername(cfg.username ?? '')
-          setPassword(cfg.password ?? '')
-          setFilename(cfg.filename || 'wa-archiver.wasync')
-          setS3Region(cfg.s3Region ?? '')
-          setS3Bucket(cfg.s3Bucket ?? '')
-          setS3AccessKey(cfg.s3AccessKey ?? '')
-          setS3SecretKey(cfg.s3SecretKey ?? '')
-          setS3Endpoint(cfg.s3Endpoint ?? '')
-          setS3Prefix(cfg.s3Prefix ?? 'wa-archiver/')
-          setGdriveToken(cfg.gdriveToken ?? '')
-          setGdriveRefreshToken(cfg.gdriveRefreshToken ?? '')
-          setGdriveClientId(cfg.gdriveClientId ?? '')
-          setGdriveClientSecret(cfg.gdriveClientSecret ?? '')
-          setGdriveFolderId(cfg.gdriveFolderId ?? '')
-          setHistoryKeep(cfg.historyKeep ?? 0)
-          setIncremental(cfg.incremental === true)
-          setSyncSelectedOnly(cfg.syncSelectedOnly === true)
-          setSyncChatIds(cfg.syncChatIds ?? [])
-          if (cfg.syncPassphrase) setPassphrase(cfg.syncPassphrase)
-          saveCloudSyncConfig(cfg)
+        exportBackupJson={async () => {
+          const blob = await data.exportBackup()
+          return blob.text()
         }}
+        importBackupJson={async (json) => {
+          const res = await restoreJsonCore(json)
+          await onRefreshChats?.()
+          return res
+        }}
+        defaultPassphrase={passphrase || saved?.syncPassphrase || ''}
       />
     </section>
   )

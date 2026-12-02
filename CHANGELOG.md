@@ -3,11 +3,11 @@
 All notable changes to WA Archiver are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [1.9.2] — 2026-12-03
 
 ### Security
 - **Fixed an unauthenticated app-lock bypass** — `POST /api/auth/lock
-  {"action":"reset"}` disabled the PIN lock without any credential,  
+  {"action":"reset"}` disabled the PIN lock without any credential,
   exposing the whole archive on hosted instances. Reset now requires the
   current PIN, a direct local (loopback, no-proxy) connection, or the
   operator-set `WA_LOCK_RESET_TOKEN` header (see docs/SECURITY.md →
@@ -22,16 +22,66 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every data route.
 - **Secure cookie flag** — the 12-hour unlock cookie gains `Secure` when
   the request arrived over HTTPS.
-- Device transport (APK/offline) reset behavior is unchanged (local-only
-  by design); automated regression tests ship as
-  `bun run test:security` (17 cases).
+- **Removed credential-bearing device pairing.** The v1.9 `WAARCHIVER1.<base64>`
+  code embedded WebDAV/S3/Google credentials **and** the sync passphrase —
+  Base64 is not encryption. Generation and automatic import are gone; legacy
+  codes are detected and refused without being decoded, with rotation
+  guidance. Replacement: encrypted `.wasync` manual transfer with a SHA-256
+  fingerprint. See SECURITY.md → “Retired pairing codes”.
+- **Link-preview SSRF hardening** — in addition to private/loopback/metadata
+  IP-literal checks, the hostname is now resolved and every address validated
+  before each redirect hop; `WA_OFFLINE=1` disables the route entirely.
+- **Content Security Policy** added to the server build (no remote scripts,
+  no framing, `object-src 'none'`, `wasm-unsafe-eval` for sql.js/ASR).
+- **Android backup blocked** — `allowBackup=false` plus explicit cloud-backup
+  and device-transfer exclusions for databases, files and preferences.
+- **Release signing hardened** — release builds fail when the keystore is
+  missing (no debug fallback); CI verifies with `apksigner`, rejects
+  debug-signed APKs and can pin the certificate fingerprint.
+- **Database safety** — removed `--accept-data-loss`; versioned migrations,
+  automatic pre-migration backup, fail-closed baselining.
+- Dependency audit: 49 advisories fixed within ranges; `prisma` and
+  `@xenova/transformers` moved to build-time dependencies; the critical
+  `cross-spawn` advisory is resolved.
 
 ### Added
+- **Settings → Privacy & Security** — persisted per-feature network controls
+  (AI, cloud sync, link previews, update checks, voice-model downloads,
+  external media/maps, server transcription), a strict offline switch, lock status, Gemini and
+  cloud-sync status, honest app-lock vs encrypted-backup vs encryption-at-rest
+  explanations, cached-transcript clearing, “forget cloud credentials”, and a
+  typed-confirmation “delete all chats”.
+- **`WA_OFFLINE=1`** for self-hosted servers: refuses AI proxying, cloud-sync
+  proxying, Google token exchange, link previews and server transcription.
+- **Release integrity** — `SHA256SUMS.txt` and a CycloneDX SBOM attached to
+  every tagged release; version metadata and monotonic `versionCode` checks.
+- **Versioned migration baseline** (`prisma/migrations/20261203000000_init`)
+  and `bun run db:migrate` / `db:backup`.
 - **Weblate community translations** — the 5 UI locales (en, hi, ur, mr, ta; 516
-  strings each) are now bridge-exported to Weblate-friendly JSON
-  (`locales/*.json`) with lossless `bun run i18n:export` /`i18n:import`
-  round-trip scripts; key parity stays compile-enforced. Translator guide
-  lives in docs/translations.md; Weblate badge + section added to the README.
+  strings each) are bridge-exported to Weblate-friendly JSON
+  (`locales/*.json`) with lossless `bun run i18n:export` /
+  `bun run i18n:import` round-trip scripts; key parity stays compile-enforced.
+  Translator guide lives in docs/translations.md; the Weblate badge + section
+  are in the README.
+- Security regression tests for legacy pairing detection, encrypted transfer
+  round-trip, wrong passphrase, tampered ciphertext and fingerprinting
+  (`bun run test:security`, 71 cases).
+
+### Changed
+- **PRIVACY.md rewritten** — the old “no network calls on its own” claim was
+  inaccurate; every optional network feature and its destination is now
+  documented, alongside the control that disables it.
+- Static-export scripts (`build:capacitor`, `build:pages`) restore
+  `src/app/api` on failure and invoke Next via Node (fixes silent Windows
+  failures and an interrupted build leaving the API routes stashed).
+- Debug Android builds no longer fail configuration when release signing
+  material is absent.
+
+### Fixed
+- Cloud pull and manual transfer now share one import path (counts preserved,
+  duplicate chats skipped).
+- `sync-crypto` works under Bun/Node tests as well as browser/WebView
+  (`globalThis.crypto`).
 
 ## [1.9.1] — 2026-10-25
 

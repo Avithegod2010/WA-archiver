@@ -1,26 +1,32 @@
 'use client'
 
 /**
- * One-bundle multi-device transfer (v1.9) — "QR / zip pairing".
+ * Manual device transfer (v1.9.2) — the secure replacement for the retired
+ * "pairing code" flow.
  *
- * SEND side: the current provider config + sync passphrase are packed into
- * a single portable pairing code (WAARCHIVER1.<base64url(json)>) and shown
- * as a QR + copyable string. The transfer bundle itself is the standard
- * encrypted .wasync envelope already sitting on the provider — the paired
- * device pulls it with one tap (or auto-pulls straight away).
+ * SEND: build the normal JSON backup, encrypt it locally with the existing
+ *       PBKDF2(310k) + AES-GCM-256 envelope, download the resulting
+ *       `.wasync` file and show its SHA-256 fingerprint. The passphrase is
+ *       never written into the file, the file name or the clipboard.
+ * RECEIVE: pick that file, enter the passphrase, decrypt locally and import.
  *
- * RECEIVE side: paste the code, or scan it in-app (BarcodeDetector where
- * the platform provides one — Android WebView + Chromium). Adopting fills
- * the CloudSyncCard and persists the config; a follow-up "Pull & restore"
- * brings the whole archive over.
- *
- * The pairing code CONTAINS the provider credentials and the sync
- * passphrase — show it only on your own screen / channel.
+ * The retired `WAARCHIVER1.` codes are detected and refused, with rotation
+ * guidance, because those codes exposed cloud credentials and the sync
+ * passphrase in Base64 (see src/lib/transfer-manual.ts).
  */
 
-import { useEffect, useRef, useState } from 'react'
-import { Copy, ScanLine, Send, Smartphone } from 'lucide-react'
-import QRCode from 'qrcode'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Download,
+  FileKey2,
+  Loader2,
+  Lock,
+  ShieldAlert,
+  Upload,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import { useT } from '@/lib/i18n'
 import { Button } from '@/components/ui/button'
@@ -31,166 +37,179 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import type { CloudSyncConfig } from '@/lib/cloud-sync'
 import {
-  buildPairingCode,
-  parsePairingCode,
-  pairingToConfig,
-} from '@/lib/transfer-pair'
+  decryptFromSyncFile,
+  encryptToSyncFile,
+  SYNC_FILE_ACCEPT,
+} from '@/lib/sync-crypto'
+import {
+  formatFingerprint,
+  legacyPairingNotice,
+  looksLikeLegacyPairingCode,
+  sha256Hex,
+  transferFileName,
+} from '@/lib/transfer-manual'
 
-/** Device-B flow mode. */
+const MIN_PASSPHRASE = 8
+
 type Tab = 'send' | 'receive'
 
 export function TransferDialog({
   open,
   onOpenChange,
-  buildConfig,
-  passphrase,
-  onAdopted,
+  exportBackupJson,
+  importBackupJson,
+  defaultPassphrase,
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
-  /** Current (unsaved-edits-included) cloud sync config from the card. */
-  buildConfig: () => CloudSyncConfig
-  /** The effective sync passphrase (input or saved for auto-push). */
-  passphrase: string
-  /** Adopt a parsed pairing payload on THIS device (receive side). */
-  onAdopted: (cfg: CloudSyncConfig) => void
+  /** Full backup JSON for the current transport (server or device). */
+  exportBackupJson: () => Promise<string>
+  /** Import decrypted backup JSON; resolves with restored counts. */
+  importBackupJson: (json: string) => Promise<{ chats: number; messages: number }>
+  /** Saved cloud-sync passphrase, if any (never displayed by default). */
+  defaultPassphrase?: string
 }) {
   const t = useT()
   const [tab, setTab] = useState<Tab>('send')
-  const [qrData, setQrData] = useState<string | null>(null)
-  const [code, setCode] = useState<string | null>(null)
-  const [pasted, setPasted] = useState('')
-  const [scanning, setScanning] = useState(false)
-  const videoRef = useRef<HTMLVideoElement | null>(null)
-  const scanAbort = useRef(false)
 
-  const canSend =
-    passphrase.length >= 8 || (buildConfig().syncPassphrase ?? '').length >= 8
+  // ---- send state ----
+  const [pass, setPass] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [busy, setBusy] = useState<'export' | 'import' | null>(null)
+  const [fingerprint, setFingerprint] = useState<string | null>(null)
+  const [exportedName, setExportedName] = useState<string | null>(null)
 
-  const adopt = (parsed: ReturnType<typeof parsePairingCode>): void => {
-    if (!parsed) {
-      toast.error('That code is not a WA Archiver pairing code')
+  // ---- receive state ----
+  const [receivePass, setReceivePass] = useState('')
+  const [legacyText, setLegacyText] = useState('')
+  const [legacyOpen, setLegacyOpen] = useState(false)
+  const fileRef = useRef<HTMLInputElement | null>(null)
+
+  // Start from the saved passphrase when the user already has one, but only
+  // ONCE per opening — live edits to the cloud-sync field must not overwrite
+  // what the user is typing here.
+  const defaultPassRef = useRef(defaultPassphrase)
+  useEffect(() => {
+    defaultPassRef.current = defaultPassphrase
+  }, [defaultPassphrase])
+  const prefilledRef = useRef(false)
+  useEffect(() => {
+    if (!open) {
+      prefilledRef.current = false
       return
     }
-    if (parsed.passphrase.length < 8) {
-      toast.error('The pairing code is missing its sync passphrase')
-      return
+    if (prefilledRef.current) return
+    prefilledRef.current = true
+    if (defaultPassRef.current && defaultPassRef.current.length >= MIN_PASSPHRASE) {
+      setPass(defaultPassRef.current)
+      setConfirm(defaultPassRef.current)
     }
-    onAdopted(pairingToConfig(parsed))
-    toast.success(
-      'Paired — config adopted. Press “Pull & restore” to bring the archive over.'
-    )
-    onOpenChange(false)
+  }, [open])
+
+  // Clear every secret when the dialog closes.
+  useEffect(() => {
+    if (open) return
+    setPass('')
+    setConfirm('')
+    setReceivePass('')
+    setLegacyText('')
+    setFingerprint(null)
+    setExportedName(null)
+    setLegacyOpen(false)
+  }, [open])
+
+  const canExport =
+    pass.length >= MIN_PASSPHRASE && pass === confirm && busy === null
+
+  const legacyNotice = useMemo(() => legacyPairingNotice(), [])
+
+  const doExport = async () => {
+    if (!canExport) return
+    setBusy('export')
+    try {
+      const json = await exportBackupJson()
+      const envelope = await encryptToSyncFile(json, pass)
+      const hash = await sha256Hex(envelope)
+      const name = transferFileName()
+      const blob = new Blob([envelope], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = name
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      // Revoke on the next tick so the download has started.
+      setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      setFingerprint(hash)
+      setExportedName(name)
+      setPass('')
+      setConfirm('')
+      toast.success('Encrypted transfer file created')
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'Could not create the transfer file'
+      )
+    } finally {
+      setBusy(null)
+    }
   }
 
-  // Render the QR whenever the send tab is visible.
-  useEffect(() => {
-    if (!open || tab !== 'send' || !canSend) return
-    let alive = true
-    const payload = buildPairingCode(buildConfig(), passphrase)
-    void QRCode.toDataURL(payload, {
-      errorCorrectionLevel: 'L',
-      margin: 1,
-      scale: 6,
-    })
-      .then((url) => {
-        // state lands in promise callbacks (never synchronously in the
-        // effect body) so tab flips cannot cause cascading renders
-        if (alive) {
-          setCode(payload)
-          setQrData(url)
-        }
-      })
-      .catch(() => {
-        if (alive) setQrData(null)
-      })
-    return () => {
-      alive = false
+  const doImport = async (file: File) => {
+    if (receivePass.length < MIN_PASSPHRASE) {
+      toast.error('Enter the passphrase used on the sending device')
+      return
     }
-     
-  }, [open, tab, canSend, passphrase])
-
-  // Camera scan loop (BarcodeDetector — Android WebView / Chromium).
-  useEffect(() => {
-    if (!scanning) return
-    let stream: MediaStream | null = null
-    let raf = 0
-    const stop = (): void => {
-      scanAbort.current = true
-      cancelAnimationFrame(raf)
-      stream?.getTracks().forEach((t) => t.stop())
-    }
-    const run = async (): Promise<void> => {
-      const Detector = (
-        window as unknown as {
-          BarcodeDetector?: new (o?: {
-            formats?: string[]
-          }) => { detect: (src: CanvasImageSource) => Promise<{ rawValue: string }[]> }
-        }
-      ).BarcodeDetector
-      if (!Detector) {
-        toast.error('This browser cannot scan QR codes — paste the code instead')
-        setScanning(false)
+    setBusy('import')
+    try {
+      const text = await file.text()
+      if (looksLikeLegacyPairingCode(text)) {
+        setLegacyOpen(true)
+        toast.error(
+          'Old pairing codes are no longer accepted — see the rotation steps below.'
+        )
         return
       }
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'environment' },
-        })
-      } catch {
-        toast.error('Camera unavailable — paste the pairing code instead')
-        setScanning(false)
-        return
-      }
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream
-        await videoRef.current.play().catch(() => undefined)
-      }
-      const detector = new Detector({ formats: ['qr_code'] })
-      scanAbort.current = false
-      const tick = async (): Promise<void> => {
-        if (scanAbort.current) return
-        if (videoRef.current && videoRef.current.readyState >= 2) {
-          try {
-            const hits = await detector.detect(videoRef.current)
-            const raw = hits[0]?.rawValue
-            if (raw) {
-              const parsed = parsePairingCode(raw)
-              if (parsed) {
-                stop()
-                setScanning(false)
-                adopt(parsed)
-                return
-              }
-            }
-          } catch {
-            /* frame not ready — keep scanning */
-          }
-        }
-        raf = requestAnimationFrame(() => void tick())
-      }
-      void tick()
+      const json = await decryptFromSyncFile(text, receivePass)
+      const res = await importBackupJson(json)
+      setReceivePass('')
+      toast.success(
+        `Restored ${res.chats} chat${res.chats === 1 ? '' : 's'} · ${res.messages.toLocaleString()} message${res.messages === 1 ? '' : 's'}`
+      )
+      onOpenChange(false)
+    } catch (err) {
+      // Wrong passphrase and tampered files surface the same message from
+      // sync-crypto (AES-GCM authentication failure).
+      toast.error(
+        err instanceof Error ? err.message : 'Could not open the transfer file'
+      )
+    } finally {
+      setBusy(null)
     }
-    void run()
-    return stop
-     
-  }, [scanning])
+  }
 
+  const copyFingerprint = () => {
+    if (!fingerprint) return
+    void navigator.clipboard
+      .writeText(fingerprint)
+      .then(() => toast.success('Fingerprint copied — compare it on the other device'))
+      .catch(() => toast.error('Clipboard unavailable'))
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-h-[85vh] max-w-md overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base">
-            <Smartphone className="h-4 w-4 text-(--wa-accent)" aria-hidden />
+            <FileKey2 className="h-4 w-4 text-(--wa-accent)" aria-hidden />
             {t('transfer.title')}
           </DialogTitle>
           <DialogDescription>
-            One encrypted bundle, two devices: pair via QR / code, then pull
-            the same .wasync archive on the other side.
+            Move the archive as an encrypted file. No password, token or
+            passphrase travels inside the file.
           </DialogDescription>
         </DialogHeader>
 
@@ -201,8 +220,8 @@ export function TransferDialog({
         >
           {(
             [
-              ['send', t('transfer.send'), Send],
-              ['receive', t('transfer.receive'), Smartphone],
+              ['send', t('transfer.send'), Download],
+              ['receive', t('transfer.receive'), Upload],
             ] as const
           ).map(([value, label, Icon]) => (
             <button
@@ -224,97 +243,198 @@ export function TransferDialog({
         </div>
 
         {tab === 'send' && (
-          <div className="flex flex-col items-center gap-3">
-            {!canSend && (
-              <p className="rounded-md bg-amber-500/10 p-2.5 text-[12px] leading-snug text-amber-700 dark:text-amber-400">
-                Set the encryption passphrase first — the pairing code embeds
-                it so the other device can decrypt the bundle.
+          <div className="flex flex-col gap-3">
+            <div className="rounded-md border border-black/10 bg-black/[0.02] p-3 dark:border-white/15 dark:bg-white/[0.03]">
+              <p className="text-[12px] font-medium text-(--wa-text)">
+                Create an encrypted transfer file
               </p>
-            )}
-            {canSend && qrData && (
-              <img
-                src={qrData}
-                alt="Pairing QR code — contains the provider config and sync passphrase"
-                className="h-56 w-56 rounded-lg border border-black/10 bg-white p-2 dark:border-white/15"
+              <p className="mt-0.5 text-[11.5px] leading-snug text-(--wa-text-2)">
+                The file is protected with a passphrase you choose here. Share
+                the file and the passphrase over different channels.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label
+                className="text-[11.5px] font-medium text-(--wa-text)"
+                htmlFor="transfer-pass"
+              >
+                Passphrase (min {MIN_PASSPHRASE} characters)
+              </label>
+              <Input
+                id="transfer-pass"
+                type="password"
+                value={pass}
+                onChange={(e) => setPass(e.target.value)}
+                autoComplete="new-password"
+                spellCheck={false}
               />
-            )}
-            {canSend && !qrData && (
-              <div className="flex h-56 w-56 items-center justify-center rounded-lg border border-black/10 dark:border-white/15">
-                <span className="text-[12px] text-(--wa-text-2)">
-                  Rendering QR…
-                </span>
-              </div>
-            )}
-            {canSend && (
-              <>
+              <Input
+                type="password"
+                value={confirm}
+                onChange={(e) => setConfirm(e.target.value)}
+                placeholder="Repeat the passphrase"
+                aria-label="Repeat the passphrase"
+                autoComplete="new-password"
+                spellCheck={false}
+              />
+              {pass.length > 0 && pass.length < MIN_PASSPHRASE && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                  Use at least {MIN_PASSPHRASE} characters.
+                </p>
+              )}
+              {confirm.length > 0 && pass !== confirm && (
+                <p className="text-[11px] text-red-600 dark:text-red-400">
+                  The two passphrases do not match.
+                </p>
+              )}
+            </div>
+
+            <Button
+              size="sm"
+              className="gap-1.5 self-start bg-(--wa-accent) text-white hover:bg-(--wa-accent-strong)"
+              onClick={() => void doExport()}
+              disabled={!canExport}
+            >
+              {busy === 'export' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+              ) : (
+                <Download className="h-3.5 w-3.5" aria-hidden />
+              )}
+              Create encrypted file
+            </Button>
+
+            {exportedName && fingerprint && (
+              <div className="rounded-md border border-emerald-500/30 bg-emerald-500/[0.06] p-3">
+                <p className="flex items-center gap-1.5 text-[12px] font-medium text-emerald-700 dark:text-emerald-400">
+                  <Check className="h-3.5 w-3.5" aria-hidden />
+                  {exportedName} saved
+                </p>
+                <p className="mt-1 text-[11px] leading-snug text-(--wa-text-2)">
+                  SHA-256 fingerprint — compare it with the receiving device
+                  before trusting the copy:
+                </p>
+                <code className="mt-1 block break-all font-mono text-[10.5px] leading-relaxed text-(--wa-text)">
+                  {formatFingerprint(fingerprint)}
+                </code>
                 <Button
                   variant="outline"
                   size="sm"
-                  className="gap-1.5"
-                  onClick={() => {
-                    if (!code) return
-                    void navigator.clipboard
-                      .writeText(code)
-                      .then(() => toast.success('Pairing code copied'))
-                      .catch(() => toast.error('Clipboard unavailable'))
-                  }}
+                  className="mt-2 gap-1.5"
+                  onClick={copyFingerprint}
                 >
                   <Copy className="h-3.5 w-3.5" aria-hidden />
-                  {t('transfer.copy')}
+                  Copy fingerprint
                 </Button>
-                <p className="text-center text-[10.5px] leading-snug text-(--wa-text-2)">
-                  The code contains your provider credentials and the sync
-                  passphrase. Share it only over a channel you trust, and
-                  don&apos;t screenshot it into chats.
-                </p>
-              </>
+              </div>
             )}
+
+            <p className="text-[10.5px] leading-snug text-(--wa-text-2)">
+              The passphrase is not stored in the file, shown in its name, or
+              copied to the clipboard. If you lose it, the file cannot be
+              recovered.
+            </p>
           </div>
         )}
 
         {tab === 'receive' && (
           <div className="flex flex-col gap-2.5">
-            {scanning ? (
-              <div className="overflow-hidden rounded-lg border border-black/10 dark:border-white/15">
-                <video
-                  ref={videoRef}
-                  className="h-56 w-full bg-black object-cover"
-                  muted
-                  playsInline
-                />
-              </div>
-            ) : (
-              <Button
-                variant="outline"
-                size="sm"
-                className="self-start gap-1.5"
-                onClick={() => setScanning(true)}
+            <div className="flex flex-col gap-1.5">
+              <label
+                className="text-[11.5px] font-medium text-(--wa-text)"
+                htmlFor="receive-pass"
               >
-                <ScanLine className="h-3.5 w-3.5" aria-hidden />
-                {t('transfer.scan')}
-              </Button>
-            )}
-            <Textarea
-              value={pasted}
-              onChange={(e) => setPasted(e.target.value)}
-              placeholder="…or paste the pairing code here (WAARCHIVER1.…)"
-              className="min-h-20 text-[12px]"
-              spellCheck={false}
-              aria-label="Pairing code"
-            />
+                Passphrase used on the sending device
+              </label>
+              <Input
+                id="receive-pass"
+                type="password"
+                value={receivePass}
+                onChange={(e) => setReceivePass(e.target.value)}
+                autoComplete="current-password"
+                spellCheck={false}
+              />
+            </div>
+
             <Button
               size="sm"
-              disabled={pasted.trim().length < 20}
               className="gap-1.5 self-start bg-(--wa-accent) text-white hover:bg-(--wa-accent-strong)"
-              onClick={() => adopt(parsePairingCode(pasted.trim()))}
+              onClick={() => fileRef.current?.click()}
+              disabled={busy !== null}
             >
-              <Smartphone className="h-3.5 w-3.5" aria-hidden />
-              {t('transfer.adopt')}
+              {busy === 'import' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+              ) : (
+                <Upload className="h-3.5 w-3.5" aria-hidden />
+              )}
+              Open encrypted transfer file
             </Button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept={SYNC_FILE_ACCEPT}
+              className="hidden"
+              aria-label="Choose an encrypted transfer file"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) void doImport(file)
+              }}
+            />
+
             <p className="text-[10.5px] leading-snug text-(--wa-text-2)">
-              Adopting replaces the cloud-sync settings on this device with
-              the sender&apos;s — the archive itself arrives via “Pull &amp;
-              restore”.
+              Chats already on this device are skipped by the restore
+              pipeline, never overwritten.
+            </p>
+
+            <div className="rounded-md border border-black/10 p-2.5 dark:border-white/15">
+              <button
+                type="button"
+                className="flex w-full items-center gap-1.5 text-left text-[11.5px] font-medium text-(--wa-text)"
+                aria-expanded={legacyOpen}
+                onClick={() => setLegacyOpen((v) => !v)}
+              >
+                <ShieldAlert className="h-3.5 w-3.5 text-amber-500" aria-hidden />
+                I have an old pairing code
+              </button>
+              {legacyOpen && (
+                <div className="mt-2 flex flex-col gap-2">
+                  <div className="rounded-md bg-amber-500/10 p-2.5">
+                    <p className="text-[11.5px] font-semibold text-amber-700 dark:text-amber-400">
+                      {legacyNotice.title}
+                    </p>
+                    <p className="mt-1 text-[11px] leading-snug text-(--wa-text-2)">
+                      {legacyNotice.summary}
+                    </p>
+                  </div>
+                  <ol className="list-decimal space-y-1 pl-4 text-[11px] leading-snug text-(--wa-text-2)">
+                    {legacyNotice.steps.map((step) => (
+                      <li key={step}>{step}</li>
+                    ))}
+                  </ol>
+                  <Textarea
+                    value={legacyText}
+                    onChange={(e) => setLegacyText(e.target.value)}
+                    placeholder="Paste the old code to confirm it is the retired format"
+                    className="min-h-16 text-[11px]"
+                    spellCheck={false}
+                    aria-label="Old pairing code"
+                  />
+                  {looksLikeLegacyPairingCode(legacyText) && (
+                    <p className="flex items-center gap-1.5 text-[11px] text-red-600 dark:text-red-400">
+                      <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
+                      This is a retired code. It will not be imported — rotate
+                      the credentials it contained.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <p className="flex items-start gap-1.5 text-[10.5px] leading-snug text-(--wa-text-2)">
+              <Lock className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />
+              Decryption happens on this device. The exchange format is
+              PBKDF2-SHA256 (310,000 iterations) + AES-GCM-256.
             </p>
           </div>
         )}

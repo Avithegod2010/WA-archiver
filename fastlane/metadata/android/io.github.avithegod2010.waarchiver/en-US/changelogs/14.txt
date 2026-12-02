@@ -1,0 +1,7 @@
+WA Archiver 1.9.2 — security and privacy release.
+
+New Privacy & Security settings: switch off AI, cloud sync, link previews, updates or model downloads, or use strict offline.
+
+Old pairing codes are refused — use "Create encrypted transfer file" (encrypted .wasync, fingerprint; share the passphrase separately). If you used a 1.9.0/1.9.1 code, rotate its credentials.
+
+Also: lock bypass closed, PIN throttling, safer link previews, Android backups off, signed releases with checksums + SBOM.

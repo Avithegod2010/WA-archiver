@@ -27,6 +27,7 @@ import { Avatar } from './Avatar'
 import { useData, useMessageNormalizer } from './data-provider'
 import type { ChatMessage } from './types'
 import { displayMediaSrc } from './media-src'
+import { isNetworkFeatureAllowed, subscribePrivacy } from '@/lib/privacy-settings'
 import { formatChatTime } from './display'
 import { cn } from '@/lib/utils'
 
@@ -792,9 +793,25 @@ function EmptyState({
 function Favicon({ host }: { host: string }) {
   const [failed, setFailed] = useState(false)
   const [prevHost, setPrevHost] = useState(host)
+  // Privacy Center: external media off → never contact Google's favicon API.
+  // useSyncExternalStore gives the server snapshot `false`, so the remote
+  // <img> is never emitted before the persisted preference is known, and the
+  // value follows later changes without a setState-in-effect cascade.
+  const allowed = useSyncExternalStore(
+    subscribePrivacy,
+    () => isNetworkFeatureAllowed('externalMedia'),
+    () => false
+  )
   if (prevHost !== host) {
     setPrevHost(host)
     setFailed(false)
+  }
+  if (!allowed) {
+    return (
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white/10 text-(--wa-text-2)">
+        <Link2 className="h-4 w-4" />
+      </span>
+    )
   }
   return (
     <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white/10 text-(--wa-text-2)">

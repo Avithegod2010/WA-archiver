@@ -1,6 +1,7 @@
 'use client'
 
 import { assetUrl } from '@/lib/asset-base'
+import { isNetworkFeatureAllowed } from '@/lib/privacy-settings'
 
 /**
  * On-device speech-to-text (Phase 4 — offline polish).
@@ -387,6 +388,16 @@ function getPipeline(
   onProgress?: (p: AsrProgress) => void
 ): Promise<AsrPipeline> {
   if (pipelinePromise) return pipelinePromise
+  // Privacy Center: never start the ~45 MB model download when the user has
+  // switched voice-model downloads off. An already-downloaded model still
+  // works (no network needed once the files are in the Cache API).
+  if (!asrModelReady() && !isNetworkFeatureAllowed('modelDownloads')) {
+    return Promise.reject(
+      new Error(
+        'Voice-model downloads are turned off in Settings → Privacy & Security. Download the model once with that switch on, then transcription works fully offline.'
+      )
+    )
+  }
   pipelinePromise = (async () => {
     const [t, wasmDir] = await Promise.all([loadTransformers(), resolveWasmDir()])
     // Runtime config: wasm from the manifest-resolved source (bundled or

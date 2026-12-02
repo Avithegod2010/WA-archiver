@@ -15,6 +15,10 @@ jobs:
   check:
     name: lint + typecheck + build
     runs-on: ubuntu-latest
+    env:
+      # This app is large enough that the default Node heap can OOM during the
+      # Turbopack production build on a busy runner.
+      NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -37,5 +41,12 @@ jobs:
       - name: Lint
         run: bun run lint
 
-      - name: Build (static export — same pipeline as the Android APK)
+      - name: Security regression tests
+        env:
+          DATABASE_URL: file:./ci-test.db
+        run: |
+          bunx prisma db push --skip-generate
+          bun run test:security
+
+      - name: Build (static export - same pipeline as the Android APK)
         run: bun run build:capacitor

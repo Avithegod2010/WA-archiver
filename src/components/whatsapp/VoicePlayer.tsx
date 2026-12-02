@@ -5,6 +5,10 @@ import { AudioLines, Copy, Mic, Pause, Play, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import {
+  isNetworkFeatureAllowed,
+  networkBlockedMessage,
+} from '@/lib/privacy-settings'
+import {
   RATES,
   cycleRate as engineCycleRate,
   fmtTime,
@@ -354,6 +358,12 @@ export function VoicePlayer({
       return
     }
     // Server transport: proxied route (ffmpeg + ASR provider, cached server-side).
+    // Privacy Center: this is a network feature (the audio leaves the device).
+    if (!isNetworkFeatureAllowed('serverTranscription')) {
+      toast.error(networkBlockedMessage('serverTranscription'))
+      setAsrPhase('idle')
+      return
+    }
     setTranscribing(true)
     try {
       const res = await fetch('/api/transcribe', {

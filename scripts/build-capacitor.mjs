@@ -47,10 +47,16 @@ function fail(msg) {
   process.exit(1)
 }
 
-/** Resolve the local Next.js CLI without depending on bun vs npm. */
+/**
+ * Resolve the local Next.js CLI without depending on bun vs npm.
+ *
+ * Runs the JS entry with the current Node binary: the `.bin/next` shim is a
+ * POSIX script / Windows `.cmd` wrapper that spawnSync cannot execute without
+ * a shell, which silently failed the export on Windows (v1.9.2 fix).
+ */
 function nextBin() {
-  const local = path.join(root, 'node_modules', '.bin', 'next')
-  if (existsSync(local)) return { cmd: local, args: [] }
+  const cli = path.join(root, 'node_modules', 'next', 'dist', 'bin', 'next')
+  if (existsSync(cli)) return { cmd: process.execPath, args: [cli] }
   return { cmd: 'npx', args: ['next'] }
 }
 
@@ -78,6 +84,7 @@ if (!existsSync(API_DIR)) fail('src/app/api not found — nothing to build')
 log('temporarily moving src/app/api out of the route tree …')
 renameSync(API_DIR, STASH_DIR)
 
+let buildFailure = null
 try {
   // ---- 3. static export ----------------------------------------------------
   const { cmd, args } = nextBin()
@@ -87,7 +94,11 @@ try {
     cwd: root,
     env: { ...process.env, CAP_EXPORT: '1', NEXT_TELEMETRY_DISABLED: '1' },
   })
-  if (build.status !== 0) fail('next build failed — see output above')
+  if (build.status !== 0) {
+    // Do NOT call process.exit() here: it skips the finally block below and
+    // leaves src/app/api stashed, which breaks every later run.
+    buildFailure = 'next build failed — see output above'
+  }
 } finally {
   // ---- restore, even when the build failed --------------------------------
   if (existsSync(STASH_DIR)) {
@@ -95,6 +106,7 @@ try {
     log('restored src/app/api')
   }
 }
+if (buildFailure) fail(buildFailure)
 
 if (!existsSync(path.join(EXPORT_DIR, 'index.html'))) {
   fail(`static export did not produce ${path.relative(root, EXPORT_DIR)}/index.html`)

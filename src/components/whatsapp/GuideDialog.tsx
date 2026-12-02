@@ -326,7 +326,7 @@ export function GuideDialog({
       tagline: 'Read WhatsApp exports in a familiar, private viewer.',
       bullets: [
         { icon: <FileUp className="h-3.5 w-3.5" />, text: 'Import a .zip (with media) or .txt export — even several at once' },
-        { icon: <Sparkles className="h-3.5 w-3.5" />, text: 'No account, no cloud: everything stays on this device' },
+        { icon: <Sparkles className="h-3.5 w-3.5" />, text: 'No account, no telemetry: everything stays on this device' },
         { icon: <Command className="h-3.5 w-3.5" />, text: 'Installable as an app — works offline like a PWA' },
       ],
       illustration: <WelcomeIllustration />,
