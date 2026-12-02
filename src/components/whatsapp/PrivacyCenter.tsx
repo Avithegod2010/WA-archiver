@@ -97,7 +97,7 @@ export function PrivacyCenter({
 }: {
   onRefreshChats?: () => void | Promise<void>
 }) {
-  const { mode, data, ready } = useData()
+  const { mode, data, ready, modeResolved } = useData()
   const [settings, setSettings] = useState<PrivacySettings>(() => getPrivacySettings())
   const [lock, setLock] = useState<LockStatus | null>(null)
   const [lockBusy, setLockBusy] = useState(false)
@@ -113,7 +113,7 @@ export function PrivacyCenter({
   }, [])
 
   const refreshLock = useCallback(async () => {
-    if (!ready) return
+    if (!ready || !modeResolved) return
     setLockBusy(true)
     try {
       setLock(await lockStatus(mode, data))
@@ -122,7 +122,7 @@ export function PrivacyCenter({
     } finally {
       setLockBusy(false)
     }
-  }, [mode, data, ready])
+  }, [mode, data, ready, modeResolved])
 
   useEffect(() => {
     void refreshLock()

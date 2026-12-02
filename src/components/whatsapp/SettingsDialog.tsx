@@ -246,7 +246,7 @@ export function SettingsDialog({
   onRefreshChats: () => Promise<void> | void
 }) {
   // Active transport (Phase 2) — server REST vs on-device engine
-  const { mode, data } = useData()
+  const { mode, data, modeResolved } = useData()
   // Backup & restore
   const [backingUp, setBackingUp] = useState(false)
   const [storageOpen, setStorageOpen] = useState(false)
@@ -397,6 +397,10 @@ export function SettingsDialog({
   }
 
   const syncLock = useCallback(async () => {
+    // Wait for the persisted transport: before it is known the default is
+    // 'server', which fires a doomed /api/auth/lock request on the static
+    // Pages build and in the APK (v1.9.2 follow-up).
+    if (!modeResolved) return
     try {
       const status = await lockStatus(mode, data)
       setLockOn(status.enabled)
@@ -404,7 +408,7 @@ export function SettingsDialog({
       // Keep the last known state; lockReady still flips so the UI isn't stuck
     }
     setLockReady(true)
-  }, [mode, data])
+  }, [mode, data, modeResolved])
 
   useEffect(() => {
     void syncLock()
