@@ -74,6 +74,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Static-export scripts (`build:capacitor`, `build:pages`) restore
   `src/app/api` on failure and invoke Next via Node (fixes silent Windows
   failures and an interrupted build leaving the API routes stashed).
+- `bun run build` / `bun run start` are now cross-platform
+  (`scripts/copy-standalone.mjs`, `scripts/start-standalone.mjs`) instead of
+  relying on POSIX `cp -r`, `NODE_ENV=…` prefixes and `tee`.
 - Debug Android builds no longer fail configuration when release signing
   material is absent.
 
