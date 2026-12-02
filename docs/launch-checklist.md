@@ -23,6 +23,11 @@ every release.
       and cloud-sync status, cached-transcript clearing, "forget cloud
       credentials" and typed-confirmation "delete all chats". Copy makes clear
       app lock ≠ encrypted backup ≠ encryption at rest.
+- [ ] **Signed rehearsal (no publish)** — run
+      `gh workflow run "Build Android APK" --ref <branch> -f signed_release=true`.
+      It builds with the real keystore, runs `apksigner`, writes
+      `SHA256SUMS.txt` and the SBOM as workflow artifacts, and **creates no
+      release**. Compare the certificate SHA-256 with the previous release.
 - [ ] **Release APK integrity** — verify the tagged APK with `apksigner`,
       confirm its signing certificate matches the previous release, confirm
       versionName 1.9.2 / versionCode 14 and that it is **not** debug-signed.

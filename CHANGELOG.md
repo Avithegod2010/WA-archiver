@@ -55,6 +55,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   proxying, Google token exchange, link previews and server transcription.
 - **Release integrity** — `SHA256SUMS.txt` and a CycloneDX SBOM attached to
   every tagged release; version metadata and monotonic `versionCode` checks.
+  A manual `signed_release=true` run builds and verifies the real signed
+  APK/AAB with the configured keystore **without creating a release**, so the
+  signing identity can be rehearsed safely.
 - **Versioned migration baseline** (`prisma/migrations/20261203000000_init`)
   and `bun run db:migrate` / `db:backup`.
 - **Weblate community translations** — the 5 UI locales (en, hi, ur, mr, ta; 516
