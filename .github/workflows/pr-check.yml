@@ -6,6 +6,9 @@ name: PR quality gate
 on:
   pull_request:
     branches: [beta, main, stable]
+  # Manual runs let a release branch validate before a PR exists (and re-run
+  # the gate without pushing an empty commit).
+  workflow_dispatch:
 
 concurrency:
   group: pr-${{ github.event.pull_request.number }}
