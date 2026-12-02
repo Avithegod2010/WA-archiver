@@ -5,7 +5,11 @@ name: Build Android APK
 #                               SHA-256 checksums, an SBOM and a signing report
 #   • push to main            → refreshes the rolling "latest" PRE-release and
 #                               is clearly labelled as a debug build
-#   • workflow_dispatch       → same as a main push
+#   • manual run              → debug build, same as a main push
+#   • manual run + signed_release=true
+#                             → builds and VERIFIES the real signed APK/AAB with
+#                               the configured keystore but creates NO release
+#                               (artifacts only) — safe release rehearsal
 #
 # Signing (v1.9.2): tag builds REQUIRE the KEYSTORE_BASE64 /
 # KEYSTORE_PASSWORD / KEYSTORE_ALIAS secrets. There is no debug-key fallback
@@ -24,6 +28,11 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      signed_release:
+        description: 'Build + verify signed release APKs/AAB using the real keystore (no release is published)'
+        type: boolean
+        default: false
   push:
     branches: [main]
     tags: ['v*']
@@ -44,6 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NODE_OPTIONS: --max-old-space-size=4096
+      SIGNED_RELEASE: ${{ inputs.signed_release }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -110,7 +120,7 @@ jobs:
           fi
 
       - name: Prepare signing key (tag builds only)
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.signed_release
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -134,7 +144,7 @@ jobs:
           set -euo pipefail
           cd android
           chmod +x gradlew
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/v* || "$SIGNED_RELEASE" == "true" ]]; then
             ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
           else
             ./gradlew assembleDebug --no-daemon --stacktrace
@@ -145,9 +155,10 @@ jobs:
         run: |
           set -euo pipefail
           VERSION=$(node -p "require('./package.json').version")
+          REL_TAG="v${VERSION}"
           mkdir -p apk-out
 
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/v* || "$SIGNED_RELEASE" == "true" ]]; then
             SRC_DIR=android/app/build/outputs/apk/release
             APKS=("$SRC_DIR"/*.apk)
             if [ ! -e "${APKS[0]}" ]; then
@@ -181,12 +192,12 @@ jobs:
               fi
               variant=${base#app-}
               variant=${variant%.apk}
-              cp "$f" "apk-out/WA-Archiver-${GITHUB_REF#refs/tags/}-${variant}.apk"
+              cp "$f" "apk-out/WA-Archiver-${REL_TAG}-${variant}.apk"
             done
 
             AAB_SRC=android/app/build/outputs/bundle/release/app-release.aab
             if [ -f "$AAB_SRC" ]; then
-              cp "$AAB_SRC" "apk-out/WA-Archiver-${GITHUB_REF#refs/tags/}-release.aab"
+              cp "$AAB_SRC" "apk-out/WA-Archiver-${REL_TAG}-release.aab"
             else
               echo "::error::No signed .aab produced"
               exit 1
@@ -243,6 +254,11 @@ jobs:
         run: |
           set -e
           APK_DIR="${{ steps.apk.outputs.dir }}"
+          # Signed dry run: never create or modify a GitHub Release.
+          if [[ "$SIGNED_RELEASE" == "true" && "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "Signed dry run — signed APK/AAB are available as workflow artifacts only; no release created."
+            exit 0
+          fi
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
             if gh release view "$TAG" >/dev/null 2>&1; then
