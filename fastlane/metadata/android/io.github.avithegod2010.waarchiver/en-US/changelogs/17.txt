@@ -1,0 +1,10 @@
+v1.13.0 — Media Intelligence update.
+
+• Unified attachment categories: photos, videos, voice notes, audio, documents, links, locations, contacts, GIFs, stickers and more.
+• Local tags, notes, favorites and custom/smart collections for attachments. Nothing is uploaded.
+• Optional offline OCR with disclosed language-pack sizes and Apache-2.0 engine; images never leave the device.
+• Safer document previews that block active content, plus transcript correction for voice notes.
+• Unified local search across messages, filenames, OCR text, document text, transcripts, tags/notes and links.
+• Content-hash duplicate detection with reclaimable-size estimates; no automatic deletion.
+
+No new account, subscription, cloud AI or tracking. Existing chats, media and settings are preserved.

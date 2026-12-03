@@ -1,7 +1,7 @@
 # Privacy Policy
 
 **WA Archiver** — https://github.com/Avithegod2010/WA-archiver
-**Effective date:** 2026-12-03 · **App version:** 1.12.0+
+**Effective date:** 2026-12-03 · **App version:** 1.13.0+
 
 ## The short version
 
@@ -58,12 +58,13 @@ credentials** to remove them.
 | AI tools | Off until you add a key *and* press an action | The selected message text, your prompt, and your API key | Google Generative Language API (`generativelanguage.googleapis.com`) | Privacy & Security → AI features |
 | Cloud sync | Off until configured | The **encrypted** `.wasync` archive and provider credentials | Your WebDAV server, S3-compatible bucket, or Google Drive | Privacy & Security → Cloud sync |
 | Voice-model download | On first transcription only | Nothing (a plain file download) | Hugging Face CDN via jsDelivr (transformers.js/ONNX wasm + Whisper tiny, ~45 MB) | Privacy & Security → Voice-model downloads |
+| OCR language/model download | On first OCR only | Nothing (plain model files); **no image is uploaded** | `tessdata.projectnaptha.com` language packs (English ~10.9 MB; Hindi ~1.4 MB; Urdu ~1.0 MB; Marathi ~1.9 MB; Tamil ~1.4 MB) and the Apache-2.0 `tesseract.js` core (~45 MB unpacked) | Privacy & Security → Model downloads |
 | External media & maps | On | A hostname (favicon) or coordinates (reverse geocode) | `www.google.com/s2/favicons`, `nominatim.openstreetmap.org` | Privacy & Security → External media & maps |
 | Server-side transcription (self-hosted only) | Available when configured | The voice note audio | The server's built-in ASR provider | Privacy & Security → Server transcription, or `WA_OFFLINE=1` on the server |
 
 **Strict offline mode** in Privacy & Security blocks every row above in one
-switch. Import, search, reading, export, encrypted backups, selective restore
-and on-device transcription continue to work.
+switch. Import, search, reading, export, encrypted backups, selective restore,
+on-device transcription and already-downloaded OCR models continue to work.
 
 Self-hosted operators can additionally set `WA_OFFLINE=1`, which makes the
 server refuse AI proxying, cloud-sync proxying, Google token exchange,

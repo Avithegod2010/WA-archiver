@@ -58,6 +58,22 @@ export function cachedTranscript(messageId: string): string | null {
   }
 }
 
+/**
+ * Store or correct a transcript for a message (v1.13).
+ * Corrections are local; they are included in future backup exports like any
+ * other cached transcript.
+ */
+export function setTranscript(messageId: string, text: string): boolean {
+  const clean = String(text ?? '').trim()
+  if (!messageId || !clean) return false
+  try {
+    storeTranscript(messageId, clean)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Drop every cached transcript (model files are unaffected). */
 export function clearTranscriptCache(): number {
   let n = 0
@@ -253,14 +269,10 @@ function pruneTranscripts(): void {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i)
       if (!k || !k.startsWith(TRANSCRIPT_PREFIX)) continue
-      let ts = 0
-      try {
-        const v = JSON.parse(localStorage.getItem(k) ?? '""') as unknown
-        if (typeof v === 'string') ts = v.length
-      } catch {
-        /* unreadable — treat as oldest */
-      }
-      entries.push({ key: k, ts })
+      // localStorage preserves insertion order in all supported browsers;
+      // using the index avoids the old bug where *short* transcripts were
+      // evicted instead of old ones.
+      entries.push({ key: k, ts: i })
     }
     if (entries.length <= TRANSCRIPT_MAX_ENTRIES) return
     entries.sort((a, b) => a.ts - b.ts)

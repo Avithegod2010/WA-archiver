@@ -39,6 +39,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
@@ -178,6 +179,7 @@ export function MediaHub({
   onClose,
   onOpenMessage,
   initialChatId,
+  onOpenIntelligence,
 }: {
   open: boolean
   onClose: () => void
@@ -185,6 +187,8 @@ export function MediaHub({
   onOpenMessage: (chatId: string, messageId: string) => void
   /** When opened from a chat, pre-filter the index to that conversation. */
   initialChatId?: string | null
+  /** v1.13 — open the Media Intelligence Center. */
+  onOpenIntelligence?: () => void
 }) {
   const { mode, data, modeResolved } = useData()
   const normalizeMessages = useMessageNormalizer()
@@ -664,6 +668,19 @@ export function MediaHub({
                 ))}
               </SelectContent>
             </Select>
+
+            {onOpenIntelligence && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={onOpenIntelligence}
+                className="wa-iconbtn h-8.5 gap-1.5 rounded-full bg-white/8 px-3 text-[12px] font-medium text-white/75 hover:bg-white/15 hover:text-white"
+                title="Media intelligence (OCR, duplicates, collections)"
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden />
+                Intelligence
+              </Button>
+            )}
 
             {/* Sort */}
             <Button

@@ -29,6 +29,9 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
+import { buildLocalIndex, searchLocalIndex } from '@/lib/media-intel/search'
+import { loadIndex } from '@/lib/media-intel/metadata'
+import { cachedTranscript } from '@/lib/whisper-asr'
 
 const HIT_TYPE_META: Record<string, { icon: React.ReactNode; label: string }> = {
   image: { icon: <Film className="h-3 w-3" />, label: 'Photo' },
@@ -125,6 +128,46 @@ export function GlobalSearch({
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const seqRef = useRef(0)
+  const trimmed = query.trim()
+  // v1.13 — local media metadata index for unified results.
+  const [mediaRows, setMediaRows] = useState<Array<{
+    id: string
+    chatId: string
+    chatTitle: string
+    mediaName: string | null
+    mediaPath: string | null
+    body: string
+    type: string
+    ts: string
+    sender: string | null
+  }>>([])
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    void dataClient.listAllMedia()
+      .then((res) => {
+        if (cancelled) return
+        setMediaRows((res.items ?? []).slice(0, 2000).map((i) => ({
+          id: i.id, chatId: i.chatId, chatTitle: i.chatTitle,
+          mediaName: i.mediaName, mediaPath: i.mediaPath, body: i.body,
+          type: i.type, ts: i.ts, sender: i.sender,
+        })))
+      })
+      .catch(() => setMediaRows([]))
+    return () => { cancelled = true }
+  }, [open, dataClient])
+
+  const localHits = useMemo(() => {
+    if (!trimmed) return []
+    const metadata = loadIndex().items
+    const transcripts: Record<string, string> = {}
+    for (const row of mediaRows) {
+      if (row.type === 'audio') transcripts[row.id] = cachedTranscript(row.id) ?? ''
+    }
+    const entries = buildLocalIndex({ media: mediaRows, metadata, transcripts })
+    return searchLocalIndex(entries, trimmed, { limit: 8 })
+  }, [mediaRows, trimmed])
 
   // Sync the input each time the dialog is (re)opened with a new seed query
   const lastSeedRef = useRef<string | null>(null)
@@ -157,8 +200,6 @@ export function GlobalSearch({
     lastResultsRef.current = data
     setSelIdx(0)
   }
-
-  const trimmed = query.trim()
 
   // Debounced search
   useEffect(() => {
@@ -398,6 +439,38 @@ export function GlobalSearch({
                 </section>
               ))}
             </div>
+          )}
+
+          {trimmed && localHits.length > 0 && (
+            <section className="border-t border-(--wa-line) px-4 py-3" aria-label="Local media matches">
+              <h3 className="mb-2 text-[11.5px] font-bold tracking-wide text-(--wa-text-2) uppercase">
+                Local media matches · filenames, OCR, transcripts, tags
+              </h3>
+              <ul className="flex flex-col gap-1">
+                {localHits.map((hit, i) => (
+                  <li key={`${hit.entry.key}-${hit.entry.source}-${i}`}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (hit.entry.messageId) {
+                          onOpenMessage(hit.entry.chatId, hit.entry.messageId)
+                          onOpenChange(false)
+                        }
+                      }}
+                      className="w-full rounded-md px-2 py-1.5 text-start hover:bg-black/5 dark:hover:bg-white/5"
+                    >
+                      <span className="me-1.5 rounded bg-(--wa-accent)/10 px-1.5 py-px text-[10px] font-bold uppercase text-(--wa-accent)">
+                        {hit.entry.source}
+                      </span>
+                      <span className="text-[12.5px] text-(--wa-text)">{hit.entry.text}</span>
+                      <span className="ms-1 text-[11px] text-(--wa-text-2)">
+                        {hit.entry.chatId}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
         </div>
       </DialogContent>

@@ -133,7 +133,7 @@ There is no telemetry, analytics, ads or tracking.
 `wa-viewer:privacy` — turns all of the client-side features above off in one
 switch (including server-side transcription via the "Server transcription"
 toggle). Import, reading, search, stats/Insights, app lock, on-device Whisper
-transcription (once the model is downloaded), TXT/ZIP/HTML/JSON/CSV export and
+transcription and OCR (once their models are downloaded), TXT/ZIP/HTML/JSON/CSV export and
 encrypted `.wasync` backup creation/restore still work with no connection.
 
 **`WA_OFFLINE=1`** is the server-side equivalent for self-hosted operators: it

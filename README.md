@@ -35,6 +35,19 @@
 > 💡 **No export at hand?** Click **Try demo chats** on first launch and explore a
 > fully-populated app in one second — no import needed.
 
+## 🆕 What's new in 1.13.0
+
+- **Media intelligence** — unified attachment categories, local tags/notes,
+  favorites and collections.
+- **Optional offline OCR** — find text inside screenshots and scanned pages,
+  with disclosed model sizes, local caching and no image uploads.
+- **Safer documents and better transcripts** — script-free previews, blocked
+  active content, and corrections to locally generated voice transcripts.
+- **Unified local search** across messages, filenames, OCR/document text,
+  transcripts, tags/notes and links, plus content-hash duplicate detection.
+
+Previous release (1.12.0) — performance & community:
+
 ## 🆕 What's new in 1.12.0
 
 - **Measured performance work** — reproducible synthetic benchmarks at 1k /
