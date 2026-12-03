@@ -35,9 +35,46 @@
 > 💡 **No export at hand?** Click **Try demo chats** on first launch and explore a
 > fully-populated app in one second — no import needed.
 
-## 🆕 What's new in 1.9.2
+## 🆕 What's new in 1.12.0
 
-Released **2026-12-03** — a security and privacy update:
+- **Measured performance work** — reproducible synthetic benchmarks at 1k /
+  10k / 50k / 100k / 250k messages, additive database indexes, progressive
+  global search and opt-in exact counts. Baseline and after results are in
+  [docs/performance-baseline.md](docs/performance-baseline.md) and
+  [docs/performance-after-indexes.md](docs/performance-after-indexes.md).
+- **Community & Support** — one place for the Telegram community, bug reports,
+  feature requests, source, release notes and sharing.
+- **In-app updater** — check GitHub Releases, read notes, download an APK with
+  progress, verify its published SHA-256 checksum, then install yourself.
+  Updates are never installed silently and the checker respects the Privacy &
+  Security switch.
+
+Previous release (1.10.0) — archive engine:
+
+## 🆕 What's new in 1.10.0
+
+Released **2026-12-03** — the archive engine update:
+
+- **Import without guesswork** — bulk `.txt`/`.zip` imports, multilingual
+  timestamps and localized system messages, manual date-format/timezone
+  overrides, better attachment matching, and clear warnings for damaged,
+  incomplete or password-protected archives.
+- **Preview before you commit** — participants, counts, date range, storage
+  estimate, detected date interpretation, missing media, warnings and possible
+  existing chats; select by date, sender or media type.
+- **Incremental merging** — repeated monthly exports add only genuinely new
+  messages. Alias-aware dedup, attachment hashes, conflict previews, a merge
+  log and per-merge undo.
+- **Preserve originals** — keep each export byte-for-byte with a checksum and
+  parser version, retain unparsed lines, and reparse later with improved
+  parsers.
+- **Import History Center & Archive Health Center** — timeline and recovery
+  actions in one place; integrity, media, duplicates, storage and repair
+  status in another.
+- **Backups you can trust** — verification before success is reported, a
+  read-only restore dry run and selective backup filtering.
+
+Previous release (1.9.2) — security and privacy:
 
 - **Settings → Privacy & Security** — check lock status, switch off any optional
   network feature (AI, cloud sync, link previews, updates, voice-model downloads,
@@ -82,7 +119,9 @@ No telemetry; optional network features can be disabled in Privacy & Security.
 <details>
 <summary><b>🗒️ The full feature list</b> (click to expand)</summary>
 
-- Import one or many exports (`.zip` with media, or `.txt`) — with preview before import
+- Import one or many exports (`.zip` with media, or `.txt`) — with advanced preview before import
+- Import History Center, preserved original exports, per-merge undo and Archive Health Center
+- Verified backups with a read-only restore dry run and selective export filters
 - Telegram-style floating mini-player that keeps audio playing across chats
 - Unread badge + unread divider with "jump to first unread"
 - Timeline scrubber and jump-to-date popover

@@ -29,6 +29,10 @@ export async function GET(req: NextRequest) {
   }
 
   const where = { body: { contains: q } }
+  // v1.12 progressive results: the expensive groupBy is a second full-table
+  // scan on a no-match query. It is opt-in so hits render first; the UI can
+  // request exact counts afterwards without blocking the result list.
+  const includeCounts = req.nextUrl.searchParams.get('counts') === '1'
 
   const [rows, counts] = await Promise.all([
     db.message.findMany({
@@ -46,9 +50,13 @@ export async function GET(req: NextRequest) {
         chat: { select: { id: true, title: true, isGroup: true } },
       },
     }),
-    db.message.groupBy({ by: ['chatId'], where, _count: { _all: true } }),
+    includeCounts
+      ? db.message.groupBy({ by: ['chatId'], where, _count: { _all: true } })
+      : Promise.resolve([] as Awaited<ReturnType<typeof db.message.groupBy>>),
   ])
 
+  const hitCounts = new Map<string, number>()
+  for (const r of rows) hitCounts.set(r.chatId, (hitCounts.get(r.chatId) ?? 0) + 1)
   const countMap = new Map(
     counts.map((c) => [c.chatId, c._count._all] as const)
   )
@@ -76,7 +84,7 @@ export async function GET(req: NextRequest) {
         id: r.chat.id,
         title: r.chat.title,
         isGroup: r.chat.isGroup,
-        count: countMap.get(r.chatId) ?? 0,
+        count: countMap.get(r.chatId) ?? hitCounts.get(r.chatId) ?? 0,
         hits: [],
       }
       byChat.set(r.chatId, entry)

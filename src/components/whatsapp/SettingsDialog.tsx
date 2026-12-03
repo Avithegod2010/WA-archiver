@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { toast } from 'sonner'
 import {
+  Activity,
   AudioLines,
   BookOpen,
   ChevronRight,
@@ -28,6 +29,7 @@ import {
   Paintbrush,
   Plus,
   Smartphone,
+  History,
   Info,
   Keyboard,
   KeyRound,
@@ -38,6 +40,7 @@ import {
   Trash2,
   Unlock,
   Upload,
+  Users,
 } from 'lucide-react'
 import { aiHeaders, getGeminiKey, setGeminiKey } from '@/lib/ai-client'
 import { autoPushIfEnabled } from '@/lib/cloud-sync'
@@ -56,6 +59,9 @@ import {
   encryptBackupText,
   isEncryptedBackup,
 } from '@/lib/backup-crypto'
+import { planRestore, selectiveBackupJson, verifyBackupJson } from '@/lib/archive/backup'
+import { recordBackupVerification } from '@/lib/archive/records'
+import { formatAliasText, loadAliases, parseAliasText, saveAliases } from '@/lib/archive/aliases'
 import {
   ASR_MODEL_MB,
   asrModelReady,
@@ -239,11 +245,21 @@ export function SettingsDialog({
   onOpenChange,
   onOpenShortcuts,
   onRefreshChats,
+  onOpenImportHistory,
+  onOpenArchiveHealth,
+  onOpenCommunity,
+  onOpenUpdate,
+  onOpenDiagnostics,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   onOpenShortcuts: () => void
   onRefreshChats: () => Promise<void> | void
+  onOpenImportHistory?: () => void
+  onOpenArchiveHealth?: () => void
+  onOpenCommunity?: () => void
+  onOpenUpdate?: () => void
+  onOpenDiagnostics?: () => void
 }) {
   // Active transport (Phase 2) — server REST vs on-device engine
   const { mode, data, modeResolved } = useData()
@@ -266,6 +282,12 @@ export function SettingsDialog({
   const [encBusy, setEncBusy] = useState(false)
   const [remindReady, setRemindReady] = useState(false)
   const [lastBackupAt, setLastBackupAt] = useState<number | null>(null)
+  // v1.10 — read-only backup verification / dry-run restore preview.
+  const [verifyInfo, setVerifyInfo] = useState<string | null>(null)
+  const [verifiedBackupText, setVerifiedBackupText] = useState<string | null>(null)
+  const [selectiveChatIds, setSelectiveChatIds] = useState('')
+  const [aliasText, setAliasText] = useState('')
+  const verifyInputRef = useRef<HTMLInputElement | null>(null)
 
   // App lock — state lives on the server (AppSetting), fetched via
   // /api/auth/lock (Task 14; hydration-safe, read in an effect)
@@ -639,11 +661,24 @@ export function SettingsDialog({
   // reference stable so the reminder effect below doesn't re-run on renders.
   const downloadBackup = useCallback(async () => {
     setBackingUp(true)
-    toast.success('Preparing your backup…')
+    toast.info('Preparing your backup…')
     try {
       const blob = await data.exportBackup()
       let out = blob
       let encrypted = false
+      // v1.10 — verify before reporting success or recording the backup time.
+      // Plaintext is structurally checked; encrypted output is round-tripped
+      // through AES-GCM and verified again.
+      const plaintext = await blob.text()
+      const verification = verifyBackupJson(plaintext)
+      recordBackupVerification(verification)
+      if (!verification.ok) {
+        toast.error(
+          `Backup verification failed: ${verification.issues[0]?.message ?? 'unknown issue'}. Nothing was saved as a verified backup.`,
+        )
+        setBackingUp(false)
+        return
+      }
       if (encryptBackups) {
         if (!backupPass || backupPass.length < 8) {
           toast.error(
@@ -652,8 +687,14 @@ export function SettingsDialog({
           setBackingUp(false)
           return
         }
-        const text = await blob.text()
-        const encText = await encryptBackupText(text, backupPass)
+        const encText = await encryptBackupText(plaintext, backupPass)
+        const encVerification = verifyBackupJson(await decryptBackupText(encText, backupPass))
+        recordBackupVerification(encVerification)
+        if (!encVerification.ok) {
+          toast.error('The encrypted backup could not be verified. Try again.')
+          setBackingUp(false)
+          return
+        }
         out = new Blob([encText], { type: 'application/json' })
         encrypted = true
       }
@@ -672,6 +713,7 @@ export function SettingsDialog({
       const at = Date.now()
       writeLastBackupAt(at)
       setLastBackupAt(at)
+      toast.success('Backup downloaded and verified')
       // Auto-push (v1.8.1): keep the cloud copy fresh after every export.
       void autoPushIfEnabled(data).then((r) => {
         if (r.pushed) toast.success('Cloud copy updated automatically')
@@ -683,6 +725,37 @@ export function SettingsDialog({
     }
   }, [data, encryptBackups, backupPass])
 
+  /** Verify a backup and show a dry-run restore plan — writes nothing. */
+  const verifyBackupFile = async (file: File) => {
+    setVerifyInfo('Checking backup…')
+    setVerifiedBackupText(null)
+    try {
+      const text = await file.text()
+      const verification = verifyBackupJson(text)
+      recordBackupVerification(verification)
+      if (verification.format === 'encrypted' || verification.format === 'sync') {
+        setVerifyInfo(
+          `${file.name}: encrypted ${verification.format} file. Decrypt it with its passphrase before a detailed verification or restore.`,
+        )
+        return
+      }
+      setVerifiedBackupText(text)
+      let planText = ''
+      try {
+        const chats = await data.listChats()
+        const plan = planRestore(JSON.parse(text), chats, {})
+        planText = ` Dry run: ${plan.chatsToCreate.length} new chats, ${plan.chatsToSkip.length} existing skipped, ${plan.messagesToRestore.toLocaleString()} messages would be restored. Nothing was changed.`
+      } catch {
+        planText = ' Dry run unavailable — the backup structure could not be read.'
+      }
+      setVerifyInfo(
+        `${file.name}: ${verification.ok ? 'verified' : 'issues found'} · ${verification.chats} chats · ${verification.messages.toLocaleString()} messages · ${verification.issues.length} issues · ${verification.warnings.length} warnings.${planText}`,
+      )
+    } catch {
+      setVerifyInfo('This file could not be read as a backup.')
+    }
+  }
+
   // Task 14-j — backup reminders: read the stored prefs + fire the
   // once-per-session due check whenever the settings dialog opens.
   // (SettingsDialog stays mounted in WhatsAppApp, so the check keys on
@@ -692,6 +765,7 @@ export function SettingsDialog({
     if (!open) return
     setRemindPref(readBackupRemindPref())
     setLastBackupAt(readLastBackupAt())
+    setAliasText(formatAliasText(loadAliases()))
     try {
       setEncryptBackups(localStorage.getItem('wa-backup-encrypt') === '1')
     } catch {
@@ -1160,7 +1234,128 @@ export function SettingsDialog({
                 if (file) void handleRestoreFilePick(file)
               }}
             />
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => verifyInputRef.current?.click()}
+              className="gap-1.5"
+            >
+              <ShieldCheck className="h-4 w-4" aria-hidden />
+              Verify backup (no restore)
+            </Button>
+            <input
+              ref={verifyInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              aria-label="Choose a backup file to verify"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) void verifyBackupFile(file)
+              }}
+            />
+            {onOpenImportHistory && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onOpenImportHistory}
+                className="gap-1.5"
+              >
+                <History className="h-4 w-4" aria-hidden />
+                Import history &amp; recovery
+              </Button>
+            )}
+            {onOpenArchiveHealth && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onOpenArchiveHealth}
+                className="gap-1.5"
+              >
+                <Activity className="h-4 w-4" aria-hidden />
+                Archive health
+              </Button>
+            )}
           </div>
+
+          {/* v1.10 — manual participant aliases for stable merge dedup. */}
+          <div className="flex flex-col gap-1.5 rounded-lg bg-black/[0.03] p-3 dark:bg-white/[0.04]">
+            <p className="text-[12.5px] font-medium">Contact aliases</p>
+            <p className="text-[11.5px] leading-snug text-(--wa-text-2)">
+              One `alias = canonical` per line. Used when merging repeated
+              exports where a contact was renamed. Stored only on this device.
+            </p>
+            <textarea
+              value={aliasText}
+              onChange={(e) => setAliasText(e.target.value)}
+              rows={3}
+              aria-label="Contact aliases, one alias equals canonical per line"
+              placeholder={'Jo Smith = Joseph\nSmith = Joseph'}
+              className="w-full rounded-md border border-black/10 bg-white/60 p-2 font-mono text-[11.5px] text-(--wa-text) outline-none dark:border-white/10 dark:bg-white/5"
+            />
+            <Button
+              variant="outline"
+              size="sm"
+              className="min-h-8 w-fit"
+              onClick={() => {
+                const saved = saveAliases(parseAliasText(aliasText))
+                toast[saved ? 'success' : 'error'](
+                  saved ? 'Contact aliases saved' : 'Aliases could not be saved on this device'
+                )
+              }}
+            >
+              Save aliases
+            </Button>
+          </div>
+
+          {verifyInfo && (
+            <p
+              role="status"
+              className="rounded-md border border-(--wa-accent)/30 bg-(--wa-accent)/5 p-2.5 text-[12px] leading-snug text-(--wa-text-2)"
+            >
+              {verifyInfo}
+            </p>
+          )}
+          {verifiedBackupText && (
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="flex min-w-0 flex-1 flex-col gap-1 text-[11.5px] text-(--wa-text-2)">
+                <span>Chat IDs to include (comma-separated; blank = all)</span>
+                <input
+                  value={selectiveChatIds}
+                  onChange={(e) => setSelectiveChatIds(e.target.value)}
+                  placeholder="All chats"
+                  aria-label="Chat IDs for selective backup"
+                  className="h-8.5 w-full rounded-md border border-black/10 bg-white/60 px-2 text-[12.5px] text-(--wa-text) outline-none dark:border-white/10 dark:bg-white/5"
+                />
+              </label>
+              <Button
+                variant="outline"
+                size="sm"
+                className="min-h-8"
+                onClick={() => {
+                  const ids = selectiveChatIds
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                  const filtered = selectiveBackupJson(verifiedBackupText, {
+                    chatIds: ids.length ? ids : null,
+                  })
+                  const url = URL.createObjectURL(new Blob([filtered], { type: 'application/json' }))
+                  const a = document.createElement('a')
+                  a.href = url
+                  a.download = `wa-archiver-selective-${new Date().toISOString().slice(0, 10)}.json`
+                  document.body.appendChild(a)
+                  a.click()
+                  a.remove()
+                  setTimeout(() => URL.revokeObjectURL(url), 1000)
+                  toast.success('Selective backup downloaded')
+                }}
+              >
+                Download filtered copy
+              </Button>
+            </div>
+          )}
 
           {/* Encrypted backups — optional passphrase (AES-GCM-256 + PBKDF2).
               The pref (never the passphrase) persists in localStorage. */}
@@ -2195,6 +2390,39 @@ export function SettingsDialog({
               <BookOpen className="h-4 w-4" aria-hidden />
               Take the feature tour
             </Button>
+            {onOpenCommunity && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onOpenCommunity}
+                className="mt-2 w-full justify-start gap-1.5"
+              >
+                <Users className="h-4 w-4" aria-hidden />
+                Community &amp; support
+              </Button>
+            )}
+            {onOpenUpdate && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onOpenUpdate}
+                className="mt-2 w-full justify-start gap-1.5"
+              >
+                <Download className="h-4 w-4" aria-hidden />
+                Check for updates
+              </Button>
+            )}
+            {onOpenDiagnostics && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onOpenDiagnostics}
+                className="mt-2 w-full justify-start gap-1.5"
+              >
+                <Activity className="h-4 w-4" aria-hidden />
+                Performance diagnostics
+              </Button>
+            )}
           </div>
         </section>
 

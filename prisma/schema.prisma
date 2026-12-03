@@ -46,6 +46,10 @@ model Message {
 
   @@index([chatId, idx])
   @@index([chatId, ts])
+  // v1.12 performance indexes (measured on 250k synthetic messages)
+  @@index([sender, ts(sort: Desc)])
+  @@index([starred, chatId])
+  @@index([type, ts(sort: Desc)])
 }
 
 model ScheduledMessage {

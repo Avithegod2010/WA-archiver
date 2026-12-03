@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { buildWhatsAppText, safeFileTitle } from '@/lib/export-text'
 import { buildChatHtml } from '@/lib/export-html'
+import { buildAttachmentManifest, selectExportMessages } from '@/lib/archive/exports'
 import { MESSAGE_SELECT, parseReactions, withReplyTos } from '@/lib/message-dto'
 import { resolveMediaPath } from '@/lib/media-store'
 import JSZip from 'jszip'
@@ -20,6 +21,8 @@ export const maxDuration = 120
  * media file that exists on disk (mirrors an official "with media" export).
  * ?format=json → raw data dump: chat metadata + fully serialized messages.
  * ?format=csv → spreadsheet-friendly flat table (one row per message).
+ * ?format=manifest → portable attachment manifest (JSON).
+ * Selective TXT/manifest: ?from=ISO&to=ISO&sender=Name&starred=1&media=image,video
  *
  * Audio embedding is OPT-IN: `?audio=1` or the `wa_export_audio=1` cookie
  * (set by Settings → Export). With it, HTML exports embed voice notes as
@@ -198,6 +201,7 @@ export async function GET(
       type: true,
       mediaName: true,
       edited: true,
+      starred: true,
       reactions: true,
       replyToId: true,
     },
@@ -236,6 +240,7 @@ export async function GET(
     type: string
     mediaName: string | null
     edited: boolean
+    starred?: boolean
     scheduledFor?: Date | null
     reactions?: Record<string, string[]> | null
     replyTo?: { sender: string; body: string } | null
@@ -247,6 +252,7 @@ export async function GET(
       type: m.type,
       mediaName: m.mediaName,
       edited: m.edited,
+      starred: m.starred,
       scheduledFor: null,
       reactions: parseReactions(m.reactions),
       replyTo: m.replyToId ? (replyMap.get(m.replyToId) ?? null) : null,
@@ -262,7 +268,29 @@ export async function GET(
     })),
   ].sort((a, b) => a.ts.getTime() - b.ts.getTime())
 
-  const text = buildWhatsAppText(merged)
+  // v1.10 — selective export via query params:
+  // ?from=ISO&to=ISO&sender=Name&starred=1&media=image,video
+  const params = req.nextUrl.searchParams
+  const senderParam = params.get('sender')
+  const mediaParam = params.get('media')
+  const fromParam = params.get('from')
+  const toParam = params.get('to')
+  const filtered = selectExportMessages(merged, {
+    fromMs: fromParam ? Date.parse(fromParam) : null,
+    toMs: toParam ? Date.parse(toParam) : null,
+    senders: senderParam ? senderParam.split(',').map((s) => s.trim()).filter(Boolean) : null,
+    starredOnly: params.get('starred') === '1',
+    mediaTypes: mediaParam ? mediaParam.split(',').map((s) => s.trim()).filter(Boolean) : null,
+    includeSystem: true,
+  })
+
+  if (format === 'manifest') {
+    return NextResponse.json(JSON.parse(buildAttachmentManifest(filtered)), {
+      headers: { 'Cache-Control': 'no-store' },
+    })
+  }
+
+  const text = buildWhatsAppText(filtered)
 
   if (format === 'html') {
     const rows = await db.message.findMany({

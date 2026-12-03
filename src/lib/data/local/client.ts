@@ -34,7 +34,8 @@ import {
   type StarredItem,
   type TranscriptMessage,
 } from '../types'
-import { makeMsgKey } from '@/lib/import-dedup'
+import { messageFingerprint } from '@/lib/archive/fingerprint'
+import { loadAliases } from '@/lib/archive/aliases'
 import { getEngine, type LocalEngine } from './engine'
 // Task 2-d — voice-note transcript sync: on-device Whisper transcripts are
 // cached in localStorage (whisper-asr.ts); exportBackup collects them into
@@ -677,21 +678,25 @@ export class LocalDataClient implements DataClient {
         [chatId]
       )
       const keys = new Set<string>()
+      const aliases = loadAliases()
       for (const r of existing) {
         keys.add(
-          makeMsgKey({
-            ts: str(r.ts),
-            sender: nstr(r.sender),
-            body: str(r.body),
-            type: str(r.type),
-          })
+          messageFingerprint(
+            {
+              ts: str(r.ts),
+              sender: nstr(r.sender),
+              body: str(r.body),
+              type: str(r.type),
+            },
+            { aliases }
+          )
         )
         const t = Date.parse(str(r.ts))
         if (Number.isFinite(t) && t > maxExistingMs) maxExistingMs = t
       }
       incoming = []
       for (const m of input.messages) {
-        const key = makeMsgKey(m)
+        const key = messageFingerprint(m, { aliases })
         if (keys.has(key)) {
           duplicatesSkipped++
           continue

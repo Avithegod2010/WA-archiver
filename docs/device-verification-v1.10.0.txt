@@ -1,0 +1,105 @@
+WA ARCHIVER v1.10.0 — MANUAL DEVICE VERIFICATION
+================================================
+
+Do these on your own phone/tablet when ready. Nothing here needs a developer.
+Estimated time: 20-30 minutes. Please report results in the Telegram group:
+https://t.me/avithegod_github
+
+Before you start
+----------------
+- Note your current app version (Settings -> About, bottom of Settings).
+- Take a backup: Settings -> Backup & restore -> Download backup (.json).
+  If you enable "Encrypt backup with a passphrase", write the passphrase down.
+- Keep the backup file somewhere safe until the test is finished.
+
+1. Install / upgrade
+--------------------
+- Install the v1.10.0 APK over your existing install (do not uninstall first).
+- Open the app. Confirm your chats, messages, media, themes and PIN are still
+  there. Settings -> About should show v1.10.0.
+
+2. Basic import
+---------------
+- In WhatsApp, export a small chat: chat -> 3-dot menu -> More -> Export chat
+  -> Without media (.txt) or With media (.zip).
+- In WA Archiver tap Import, choose the export.
+- Check the new ADVANCED PREVIEW card before committing:
+  * message count, participants, first/last dates
+  * date interpretation (e.g. DD/MM/YYYY - 24h - device time)
+  * estimated storage
+  * any parsing warnings
+- Confirm the selection and finish the import. Open the chat and scroll.
+
+3. Monthly re-export / merge and undo
+-------------------------------------
+- Export the same chat again a few hours later (or use a second export file).
+- Import it. If a matching chat is offered, choose "Merge into ...".
+- Expected: only genuinely new messages are added, duplicates are skipped.
+- Open Settings -> Import history & recovery -> Merges.
+  * Confirm the merge appears with added/duplicate counts.
+  * Tap "Undo merge" and confirm. Only the messages added by that merge should
+    disappear. Existing messages must remain.
+  * If the Undo button is greyed out, that is expected for older or very large
+    merges where the exact added messages could not be identified.
+
+4. Original export preservation and reparse
+-------------------------------------------
+- Import another export with "Keep original export" switched ON.
+- Settings -> Import history & recovery -> Originals.
+  * Confirm the file name, checksum, parser version and any unparsed lines.
+  * Tap "Reparse". You should see counts with the current parser and a note
+    that nothing was written. The original must stay unchanged.
+
+5. Dates, languages and RTL
+---------------------------
+- Repeat the import with an export that uses 12-hour AM/PM times, or one with
+  Arabic-Indic/Devanagari digits or Urdu text.
+- Under "Date interpretation" in the import dialog, try:
+  * Date format = MM/DD/YYYY (if your export uses US order)
+  * Timezone = Asia/Kolkata or UTC (as appropriate)
+- Confirm the preview dates change and the imported messages land on the
+  expected days. Check that Urdu/Arabic text renders right-to-left.
+
+6. Import History Center
+------------------------
+- Settings -> Import history & recovery.
+- Try the All / Imports / Merges / Originals / Backups filters.
+- Confirm that clearing history metadata removes only the timeline, not chats.
+
+7. Archive Health Center
+------------------------
+- Settings -> Archive health.
+- Confirm it reports chat/message counts, duplicates, missing media, last
+  import, last verified backup and an estimated storage figure.
+- If the media index is incomplete it says so and skips missing-media checks.
+- Repair actions must ask for confirmation and must not silently delete data.
+
+8. Backup verification and dry run
+----------------------------------
+- Settings -> Backup & restore -> Download backup (.json).
+  * A success toast should say "Backup downloaded and verified".
+  * If verification fails, no backup is marked as successful.
+- "Verify backup (no restore)" -> pick a backup file.
+  * You should see chats/messages/issues and a dry-run restore plan.
+  * Nothing should change in the app.
+- Optional: enter comma-separated chat IDs and use "Download filtered copy".
+
+9. Exports
+----------
+- Export a chat to .txt, .zip, .html, CSV and PDF as usual.
+- Open the .html file offline; media should display and no scripts should run.
+- If you use a server: GET /api/chats/<id>/export?format=manifest should return
+  a JSON attachment manifest.
+
+10. Backward compatibility
+--------------------------
+- Restore the v1.9.x backup you made at the start.
+- Confirm no chats or messages are lost and no duplicates appear.
+
+What to report
+--------------
+For each step: PASS / FAIL, your device model, Android version, app version,
+and a screenshot if something looks wrong. Post in:
+https://t.me/avithegod_github
+
+Do NOT post your backup file, passphrase, chat text or personal filenames.

@@ -391,7 +391,7 @@ export function buildChatPdfHtml(chat: ExportChatInput): string {
   ].filter(Boolean)
 
   return `<!doctype html>
-<html lang="en">
+<html lang="en" dir="auto">
 <head>
 <meta charset="utf-8">
 <title>${esc(chat.title)} — ${esc(l.docTitle)}</title>
@@ -461,6 +461,7 @@ export function exportChatPdf(chat: ExportChatInput): void {
 
   const iframe = document.createElement('iframe')
   iframe.setAttribute('aria-hidden', 'true')
+  iframe.setAttribute('sandbox', 'allow-same-origin allow-modals')
   iframe.style.position = 'fixed'
   iframe.style.right = '0'
   iframe.style.bottom = '0'

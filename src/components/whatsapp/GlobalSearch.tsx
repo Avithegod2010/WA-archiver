@@ -173,7 +173,14 @@ export function GlobalSearch({
     const t = setTimeout(async () => {
       try {
         const json = await dataClient.searchAll(trimmed)
-        if (seqRef.current === seq) setData(json)
+        if (seqRef.current === seq) {
+          setData(json)
+          // Progressive enhancement: exact per-chat counts need a second full
+          // scan, so fetch them after the hits are already on screen.
+          void dataClient.searchAll(trimmed, true).then((withCounts) => {
+            if (seqRef.current === seq) setData(withCounts)
+          }).catch(() => { /* the first result set stays usable */ })
+        }
       } catch {
         if (seqRef.current === seq) {
           setData(null)

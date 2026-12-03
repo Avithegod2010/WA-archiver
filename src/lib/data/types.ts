@@ -331,7 +331,8 @@ export interface DataClient {
   dispatchScheduled(): Promise<{ delivered: number; chatIds: string[] }>
 
   // ---- discovery / reads (ported server analytics) --------------------------
-  searchAll(query: string): Promise<SearchResult>
+  /** `counts` fetches exact per-chat tallies after the first hits have rendered. */
+  searchAll(query: string, counts?: boolean): Promise<SearchResult>
   listStarred(chatId: string): Promise<{ items: StarredItem[] }>
   listChatMedia(chatId: string): Promise<{ items: MediaItem[] }>
   /**

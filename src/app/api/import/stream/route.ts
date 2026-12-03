@@ -77,10 +77,17 @@ export async function POST(req: NextRequest) {
   // ------------------------------------------------------------------
   let file: File | null = null
   let includeAudio = true
+  let dateFormat: string | undefined
+  let timezone: string | undefined
   try {
     const form = await req.formData()
     const f = form.get('file')
     if (f instanceof File) file = f
+    // v1.10 — manual overrides for uncertain date interpretation.
+    const fmt = form.get('dateFormat')
+    const tz = form.get('timezone')
+    if (typeof fmt === 'string' && fmt.trim()) dateFormat = fmt.trim()
+    if (typeof tz === 'string' && tz.trim()) timezone = tz.trim()
     // "Include audio files" option (ImportPanel switch / includeAudio=0 form
     // field, same as /api/import): when off, voice-note files are NOT saved
     // to db/media — the audio messages are still created so the transcript
@@ -157,7 +164,7 @@ export async function POST(req: NextRequest) {
     chatText = buf.toString('utf8')
   }
 
-  const parsed = parseWhatsAppText(chatText)
+  const parsed = parseWhatsAppText(chatText, { dateFormat, timezone })
   if (parsed.messages.length === 0) {
     return ndjsonError(
       422,

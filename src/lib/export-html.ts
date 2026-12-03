@@ -12,6 +12,7 @@
  */
 import { promises as fsp } from 'fs'
 import { mimeFromName, resolveMediaPath } from '@/lib/media-store'
+import { hardenExportHtml } from './archive/exports'
 import {
   DEVANAGARI_FONT_FAMILY,
   DEVANAGARI_RE,
@@ -417,7 +418,7 @@ export async function buildChatHtml(
         ? dmy(first)
         : ''
 
-  return `<!doctype html>
+  const html = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -502,4 +503,5 @@ ${rows.join('\n')}
 </body>
 </html>
 `
+  return hardenExportHtml(html, undefined, 'auto')
 }

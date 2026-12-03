@@ -9,13 +9,16 @@ import { useTheme } from 'next-themes'
 import { toast } from 'sonner'
 import { autoPushIfEnabled } from '@/lib/cloud-sync'
 import {
+  Activity,
   ALargeSmall,
   BarChart3,
   CalendarHeart,
   Check,
   Clock3,
   Compass,
+  Download,
   HelpCircle,
+  History,
   Images,
   Keyboard,
   Loader2,
@@ -30,6 +33,7 @@ import {
   SunMoon,
   TextSearch,
   Upload,
+  Users,
   WifiOff,
 } from 'lucide-react'
 import {
@@ -99,6 +103,13 @@ import { SettingsDialog } from './SettingsDialog'
 import { ShortcutsDialog } from './ShortcutsDialog'
 import { AppLock, LOCK_CHANGED_EVENT } from './AppLock'
 import { ImportPanel } from './ImportPanel'
+import { ImportHistoryDialog } from './ImportHistoryDialog'
+import { ArchiveHealthDialog } from './ArchiveHealthDialog'
+import { CommunitySupportDialog } from './CommunitySupportDialog'
+import { UpdateDialog } from './UpdateDialog'
+import { DiagnosticsDialog } from './DiagnosticsDialog'
+import { recordImport } from '@/lib/archive/records'
+import { APP_VERSION } from '@/lib/version'
 import { PwaInstallBanner } from './PwaInstallBanner'
 import { NotifToasts } from './NotifToasts'
 import { AudioDock } from './AudioDock'
@@ -192,6 +203,11 @@ function WhatsAppAppInner() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [importPanelOpen, setImportPanelOpen] = useState(false)
+  const [importHistoryOpen, setImportHistoryOpen] = useState(false)
+  const [healthOpen, setHealthOpen] = useState(false)
+  const [communityOpen, setCommunityOpen] = useState(false)
+  const [updateOpen, setUpdateOpen] = useState(false)
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
   const [isOffline, setIsOffline] = useState(false)
   const [textSizeOpen, setTextSizeOpen] = useState(false)
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false)
@@ -951,6 +967,18 @@ function WhatsAppAppInner() {
           totalMessages += result.messages ?? 0
           totalMedia += result.mediaFiles ?? 0
           if (result.chatId) lastChatId = result.chatId
+          recordImport({
+            kind: result.merged ? 'merge' : 'new',
+            fileName: file.name,
+            title: mergeTarget?.title ?? guessTitleFromFilename(file.name),
+            chatId: result.chatId ?? '',
+            parserVersion: APP_VERSION,
+            messagesAdded: result.merged ? (result.added ?? 0) : (result.messages ?? 0),
+            duplicatesSkipped: result.duplicatesSkipped ?? 0,
+            attachmentsAdded: result.mediaFiles ?? 0,
+            missingAttachments: 0,
+            status: 'complete',
+          })
           if (files.length === 1 && progressId) {
             if (result.merged) {
               toast.success(
@@ -1261,6 +1289,41 @@ function WhatsAppAppInner() {
         icon: <Upload />,
         keywords: 'add export upload whatsapp zip txt',
         run: () => setImportPanelOpen(true),
+      },
+      {
+        id: 'import-history',
+        label: 'Import History Center',
+        icon: <History />,
+        keywords: 'imports merges originals timeline undo history',
+        run: () => setImportHistoryOpen(true),
+      },
+      {
+        id: 'archive-health',
+        label: 'Archive Health Center',
+        icon: <Activity />,
+        keywords: 'integrity check repair missing media duplicates health',
+        run: () => setHealthOpen(true),
+      },
+      {
+        id: 'update',
+        label: 'Check for updates',
+        icon: <Download />,
+        keywords: 'update version release apk download new version',
+        run: () => setUpdateOpen(true),
+      },
+      {
+        id: 'diagnostics',
+        label: 'Performance diagnostics',
+        icon: <Activity />,
+        keywords: 'performance diagnostics storage cache timings report',
+        run: () => setDiagnosticsOpen(true),
+      },
+      {
+        id: 'community',
+        label: 'Community & support',
+        icon: <Users />,
+        keywords: 'telegram support feedback bug feature github community',
+        run: () => setCommunityOpen(true),
       },
       {
         id: 'demo',
@@ -1972,6 +2035,11 @@ function WhatsAppAppInner() {
         onOpenChange={setSettingsOpen}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onRefreshChats={refreshChats}
+        onOpenImportHistory={() => setImportHistoryOpen(true)}
+        onOpenArchiveHealth={() => setHealthOpen(true)}
+        onOpenCommunity={() => setCommunityOpen(true)}
+        onOpenUpdate={() => setUpdateOpen(true)}
+        onOpenDiagnostics={() => setDiagnosticsOpen(true)}
       />
 
       {/* Keyboard shortcuts list (#7) */}
@@ -1983,6 +2051,13 @@ function WhatsAppAppInner() {
         onOpenChange={setImportPanelOpen}
         onImported={handleImportPanelImported}
       />
+
+      {/* v1.10 archive engine — history / recovery and health diagnostics */}
+      <ImportHistoryDialog open={importHistoryOpen} onOpenChange={setImportHistoryOpen} />
+      <ArchiveHealthDialog open={healthOpen} onOpenChange={setHealthOpen} />
+      <CommunitySupportDialog open={communityOpen} onOpenChange={setCommunityOpen} />
+      <UpdateDialog open={updateOpen} onOpenChange={setUpdateOpen} />
+      <DiagnosticsDialog open={diagnosticsOpen} onOpenChange={setDiagnosticsOpen} />
 
       {/* Notification-style incoming-message toasts (playful simulator) */}
       <NotifToasts chats={chats} onOpenChat={openChat} />
