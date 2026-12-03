@@ -95,6 +95,11 @@ server.log
 /prisma/migration-test.db
 /prisma/ci-final.db
 /prisma/ci-v113.db
+/prisma/ci-v114.db
+/prisma/ci-v114b.db
+/prisma/ci-v114c.db
+/prisma/*.db-journal
+/v114-ai-provider.md
 
 # Playwright CLI session artifacts (UI verification)
 /.playwright-cli/

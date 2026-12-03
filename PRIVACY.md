@@ -1,7 +1,7 @@
 # Privacy Policy
 
 **WA Archiver** — https://github.com/Avithegod2010/WA-archiver
-**Effective date:** 2026-12-03 · **App version:** 1.13.0+
+**Effective date:** 2026-12-03 · **App version:** 1.14.0+
 
 ## The short version
 
@@ -48,6 +48,11 @@ credentials** to remove them.
 3. **Encryption at rest** — provided by your platform (Android file-based
    encryption, OS/browser disk encryption, or an encrypted volume on a
    self-hosted server). WA Archiver does not claim to provide it.
+4. **Private vaults (v1.14)** — vaults are logical partitions of your archive
+   with separate names, memberships and lock preferences. They are **not**
+   encrypted, are not a security boundary, and do not protect against someone
+   with access to your device or browser profile. No biometric or SQLCipher
+   protection is enabled.
 
 ## Network features — all optional, all controllable
 
@@ -55,7 +60,7 @@ credentials** to remove them.
 |---|---|---|---|---|
 | Update check | On, once per day | Nothing but the request itself | `api.github.com` (public GitHub Releases API) | Privacy & Security → Update checks |
 | Link previews | On when a chat contains links | The URL being previewed | Your own server, which fetches the page (title/image only) | Privacy & Security → Link previews |
-| AI tools | Off until you add a key *and* press an action | The selected message text, your prompt, and your API key | Google Generative Language API (`generativelanguage.googleapis.com`) | Privacy & Security → AI features |
+| AI tools | Off until you add a key *and* press an action | The selected message text, your prompt, and your key | The provider you choose in Settings → AI: Google Gemini, OpenAI, Anthropic or OpenRouter. Your key is sent directly to that provider; WA Archiver stores no key on a server. | Privacy & Security → AI features |
 | Cloud sync | Off until configured | The **encrypted** `.wasync` archive and provider credentials | Your WebDAV server, S3-compatible bucket, or Google Drive | Privacy & Security → Cloud sync |
 | Voice-model download | On first transcription only | Nothing (a plain file download) | Hugging Face CDN via jsDelivr (transformers.js/ONNX wasm + Whisper tiny, ~45 MB) | Privacy & Security → Voice-model downloads |
 | OCR language/model download | On first OCR only | Nothing (plain model files); **no image is uploaded** | `tessdata.projectnaptha.com` language packs (English ~10.9 MB; Hindi ~1.4 MB; Urdu ~1.0 MB; Marathi ~1.9 MB; Tamil ~1.4 MB) and the Apache-2.0 `tesseract.js` core (~45 MB unpacked) | Privacy & Security → Model downloads |

@@ -34,14 +34,21 @@ import {
   checkForUpdate,
   fetchApkDownloadUrl,
   fetchReleaseChecksums,
-  markUpdateSeen,
   type ApkDownload,
   type UpdateInfo,
 } from '@/lib/update-check'
 import { APP_VERSION, RELEASES_URL } from '@/lib/version'
 import { isNetworkFeatureAllowed } from '@/lib/privacy-settings'
 
-type Status = 'idle' | 'checking' | 'available' | 'uptodate' | 'offline' | 'downloading' | 'verifying' | 'ready' | 'error'
+type Status = 'idle' | 'checking' | 'available' | 'uptodate' | 'offline' | 'insecureContext' | 'downloading' | 'verifying' | 'ready' | 'error'
+
+/** WebCrypto is only exposed in secure contexts (HTTPS / localhost). */
+function webCryptoAvailable(): boolean {
+  return !!globalThis.crypto?.subtle
+}
+
+const INSECURE_MESSAGE =
+  'Downloads cannot be verified here: SHA-256 verification needs WebCrypto, which is available only on HTTPS or localhost. Open the Releases page instead.'
 
 async function sha256Bytes(bytes: Uint8Array): Promise<string> {
   if (!globalThis.crypto?.subtle) return ''
@@ -62,37 +69,55 @@ export function UpdateDialog({
   const [info, setInfo] = useState<UpdateInfo | null>(null)
   const [apk, setApk] = useState<ApkDownload | null>(null)
   const [progress, setProgress] = useState(0)
+  const [progressKnown, setProgressKnown] = useState(false)
   const [message, setMessage] = useState('')
   const [verified, setVerified] = useState<boolean | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const checkSeqRef = useRef(0)
 
   const cancel = useCallback(() => {
     abortRef.current?.abort()
     abortRef.current = null
   }, [])
 
+  // Reset on mount and on every reopen so a stale status/notes never linger.
+  // Invalidating the sequence also ignores results from a check started before
+  // the dialog was reopened.
   useEffect(() => {
+    checkSeqRef.current += 1
     if (!open) {
       cancel()
       return
     }
+    setStatus('idle')
+    setInfo(null)
+    setApk(null)
+    setProgress(0)
+    setProgressKnown(false)
+    setMessage('')
+    setVerified(null)
     return cancel
   }, [open, cancel])
 
   const check = useCallback(async () => {
     if (!isNetworkFeatureAllowed('updateChecks')) {
+      checkSeqRef.current += 1
       setStatus('offline')
       setMessage('Update checks are switched off in Settings → Privacy & Security.')
       return
     }
+    const seq = ++checkSeqRef.current
     setStatus('checking')
     setMessage('Checking GitHub Releases…')
     setVerified(null)
     try {
       const [latest, download] = await Promise.all([
-        checkForUpdate(true),
+        // The seen-tag key only suppresses the one-time toast; an explicit
+        // re-check must be able to find the same release again.
+        checkForUpdate(true, { ignoreSeen: true }),
         fetchApkDownloadUrl(),
       ])
+      if (seq !== checkSeqRef.current) return
       setInfo(latest)
       setApk(download)
       if (!latest) {
@@ -100,7 +125,13 @@ export function UpdateDialog({
         setMessage(`You are up to date — v${APP_VERSION}.`)
         return
       }
-      markUpdateSeen(latest.tag)
+      if (!webCryptoAvailable()) {
+        setStatus('insecureContext')
+        setMessage(INSECURE_MESSAGE)
+        return
+      }
+      // Reading the toast does not mark the release here — WhatsAppApp owns
+      // the one-time toast/dismiss behaviour.
       setStatus('available')
       setMessage(
         download
@@ -108,6 +139,7 @@ export function UpdateDialog({
           : `v${latest.version} is available. No universal APK asset was found for this release.`,
       )
     } catch {
+      if (seq !== checkSeqRef.current) return
       setStatus('error')
       setMessage('The update check failed. Check your connection and try again.')
     }
@@ -118,9 +150,10 @@ export function UpdateDialog({
   }, [open, status, check])
 
   const download = useCallback(async () => {
-    if (!apk) return
+    if (!apk || !webCryptoAvailable()) return
     setStatus('downloading')
     setProgress(0)
+    setProgressKnown(false)
     setVerified(null)
     const controller = new AbortController()
     abortRef.current = controller
@@ -128,6 +161,8 @@ export function UpdateDialog({
       const res = await fetch(apk.url, { signal: controller.signal, cache: 'no-store' })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const total = Number(res.headers.get('content-length') ?? 0)
+      const hasTotal = Number.isFinite(total) && total > 0
+      setProgressKnown(hasTotal)
       const reader = res.body?.getReader()
       if (!reader) throw new Error('Streaming is not supported in this browser')
       const chunks: Uint8Array[] = []
@@ -137,7 +172,7 @@ export function UpdateDialog({
         if (done) break
         chunks.push(value)
         received += value.byteLength
-        setProgress(total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 0)
+        if (hasTotal) setProgress(Math.min(99, Math.round((received / total) * 100)))
       }
       const bytes = new Uint8Array(received)
       let offset = 0
@@ -149,8 +184,14 @@ export function UpdateDialog({
       setMessage('Verifying the download against the published checksum…')
       const fileName = decodeURIComponent(apk.url.split('/').pop() ?? 'release.apk')
       const checksums = await fetchReleaseChecksums(info?.tag ?? '')
-      const expected = checksums[fileName.toLowerCase()]
       const actual = await sha256Bytes(bytes)
+      if (!actual) {
+        setVerified(false)
+        setStatus('insecureContext')
+        setMessage(INSECURE_MESSAGE)
+        return
+      }
+      const expected = checksums[fileName.toLowerCase()]
       if (!expected) {
         setVerified(false)
         setStatus('error')
@@ -215,7 +256,11 @@ export function UpdateDialog({
             <p
               role="status"
               className={`text-[12.5px] leading-snug ${
-                status === 'error' ? 'text-red-600 dark:text-red-300' : 'text-(--wa-text-2)'
+                status === 'error'
+                  ? 'text-red-600 dark:text-red-300'
+                  : status === 'insecureContext'
+                    ? 'text-amber-700 dark:text-amber-300'
+                    : 'text-(--wa-text-2)'
               }`}
             >
               {message}
@@ -244,9 +289,26 @@ export function UpdateDialog({
 
           {(status === 'downloading' || status === 'verifying') && (
             <div className="flex flex-col gap-2">
-              <Progress value={status === 'verifying' ? 100 : progress} aria-label="Download progress" />
+              <Progress
+                value={status === 'verifying' || !progressKnown ? 100 : progress}
+                aria-label="Download progress"
+                aria-valuetext={
+                  status !== 'verifying' && !progressKnown
+                    ? 'Downloading — total size unknown'
+                    : undefined
+                }
+                className={
+                  status !== 'verifying' && !progressKnown
+                    ? '[&_[data-slot=progress-indicator]]:animate-pulse'
+                    : ''
+                }
+              />
               <p className="text-[11.5px] text-(--wa-text-2)">
-                {status === 'verifying' ? 'Verifying…' : `${progress}% downloaded`}
+                {status === 'verifying'
+                  ? 'Verifying…'
+                  : progressKnown
+                    ? `${progress}% downloaded`
+                    : 'Downloading… (size unknown)'}
               </p>
               <Button variant="outline" size="sm" onClick={cancel} className="min-h-9">
                 Cancel download
@@ -262,12 +324,12 @@ export function UpdateDialog({
           )}
 
           <div className="flex flex-wrap gap-2">
-            {status === 'error' && verified === false && (
+            {(status === 'insecureContext' || (status === 'error' && verified === false)) && (
               <Button variant="outline" size="sm" className="min-h-9" onClick={() => window.open(RELEASES_URL, '_blank', 'noopener,noreferrer')}>
                 Open Releases page
               </Button>
             )}
-            {status === 'available' && apk && (
+            {status === 'available' && apk && webCryptoAvailable() && (
               <Button size="sm" className="min-h-9" onClick={() => void download()}>
                 <Download className="me-1.5 h-4 w-4" aria-hidden />
                 Download &amp; verify APK
@@ -287,7 +349,7 @@ export function UpdateDialog({
             )}
           </div>
 
-          {status === 'error' && verified === false && (
+          {(status === 'insecureContext' || (status === 'error' && verified === false)) && (
             <p className="flex items-center gap-1.5 text-[11.5px] text-(--wa-text-2)">
               <ShieldX className="h-3.5 w-3.5" aria-hidden />
               We never install an unverified file.

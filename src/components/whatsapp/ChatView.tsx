@@ -2994,7 +2994,7 @@ export function ChatView({
       </div>
 
       {/* Header */}
-      <header className="relative z-10 flex items-center gap-3 border-l border-(--wa-line) bg-(--wa-panel-2) px-3 py-2 dark:bg-(--wa-panel-2)">
+      <header className="wa-safe-top relative z-10 flex items-center gap-3 border-l border-(--wa-line) bg-(--wa-panel-2) px-3 pb-2 dark:bg-(--wa-panel-2)">
         <Button
           variant="ghost"
           size="icon"

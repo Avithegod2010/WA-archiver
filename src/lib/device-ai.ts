@@ -3,7 +3,7 @@
  *
  * On the device storage mode there is no server to proxy through — the
  * standalone APK and the offline PWA have no /api/ai. Instead, AI features
- * call Google's Gemini REST API DIRECTLY with the user's own free API key
+ * call the user's selected provider DIRECTLY with their own API key
  * (Settings → AI). Prompt assembly is shared with the server route via
  * ai-prompts.ts so both transports behave identically.
  *
@@ -18,7 +18,8 @@
  * SSR-safe: callers are client components; key access is window-guarded.
  */
 
-import { getGeminiKey } from './ai-client'
+import { getAiConfig } from './ai-client'
+import { getProvider, type AiProviderId } from './ai-providers'
 import { isOnline, offlineAiMessage } from './online'
 import {
   isNetworkFeatureAllowed,
@@ -30,7 +31,7 @@ import {
   buildReplyPrompt,
   buildSummarizePrompt,
   buildTextPrompt,
-  callGemini,
+  callAi,
   sanitizeContextLines,
   sanitizePersona,
   type AiMode,
@@ -62,14 +63,15 @@ export interface DeviceAiResponse {
 }
 
 /** Error message when no key is stored — AI is BYO-key on the device path. */
-export function missingKeyMessage(): string {
-  return 'Add your free Gemini API key in Settings → AI — on this device, AI runs directly on Google Gemini with your own key.'
+export function missingKeyMessage(provider: AiProviderId = getAiConfig().provider): string {
+  const label = getProvider(provider).label
+  return `Add your ${label} API key in Settings → AI — on this device, AI runs directly on ${label} with your own key.`
 }
 
 /**
  * Run one AI request entirely on the device: validate + build the prompt
- * (shared with the route), then call Gemini directly with the stored key.
- * Throws Error (user-friendly message) on any failure.
+ * (shared with the route), then call the selected provider directly with
+ * the stored key. Throws Error (user-friendly message) on any failure.
  */
 export async function runDeviceAi(
   req: DeviceAiRequest,
@@ -78,7 +80,7 @@ export async function runDeviceAi(
   const mode = req.mode
   const contextLines = sanitizeContextLines(req.context)
   const personaName = sanitizePersona(req.persona)
-  const key = getGeminiKey()
+  const config = getAiConfig()
 
   if (
     mode !== 'translate' &&
@@ -91,10 +93,10 @@ export async function runDeviceAi(
   }
 
   // The device path has no built-in provider — a key is mandatory.
-  if (!key) throw new AiError(missingKeyMessage())
+  if (!config.key) throw new AiError(missingKeyMessage(config.provider))
 
   // Privacy Center: the AI switch (and strict offline) must block the direct
-  // Gemini call too — the device transport has no server to enforce it.
+  // provider call too — the device transport has no server to enforce it.
   if (!isNetworkFeatureAllowed('ai')) {
     throw new AiError(networkBlockedMessage('ai'))
   }
@@ -130,8 +132,8 @@ export async function runDeviceAi(
   }
 
   try {
-    const result = await callGemini(
-      key,
+    const result = await callAi(
+      config,
       built.systemPrompt,
       built.userText,
       opts?.signal

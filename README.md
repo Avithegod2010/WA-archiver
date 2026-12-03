@@ -35,6 +35,20 @@
 > 💡 **No export at hand?** Click **Try demo chats** on first launch and explore a
 > fully-populated app in one second — no import needed.
 
+## 🆕 What's new in 1.14.0
+
+- **Private vaults** — organize archives into named logical partitions. They
+  are not encryption and not a security boundary; see the security model.
+- **Any-provider AI keys** — Gemini, OpenAI, Anthropic or OpenRouter, stored
+  locally and sent directly to your chosen provider.
+- **Export redaction** — preview and download a sanitized copy without
+  changing originals.
+- **Updater and support fixes** — verified downloads, repeatable checks, and a
+  top-bar **Community & Support** button (`https://t.me/avithegod_github`).
+- **UI polish** — centred app icon, status-bar spacing and haptics.
+
+Previous release (1.13.0) — media intelligence:
+
 ## 🆕 What's new in 1.13.0
 
 - **Media intelligence** — unified attachment categories, local tags/notes,

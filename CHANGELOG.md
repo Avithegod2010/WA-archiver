@@ -3,6 +3,45 @@
 All notable changes to WA Archiver are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.14.0] — 2026-12-03
+
+Privacy-focused update. Vaults are logical partitions, **not encryption**; see
+`docs/SECURITY.md` for the threat model and limitations.
+
+### Added
+- **Private vaults** — named logical partitions (personal/family/school/work/
+  custom) with memberships, active-vault selection, rename/delete with
+  confirmation and per-vault lock preferences (UI hint only).
+- **Multi-provider AI keys** — Gemini, OpenAI, Anthropic and OpenRouter. Keys
+  stay in this browser and go directly to the chosen provider; the server never
+  stores them. The built-in keyless provider remains available.
+- **Non-destructive export redaction** — pattern and exact-value rules for
+  names, phones, emails, IDs, locations, attachments and messages, with a
+  sanitized preview and visibly marked output.
+- **Security & vault status card** in Settings, with redacted diagnostics and
+  local cache/credential controls.
+- **Haptics** with graceful fallback, and a centred launcher icon on Android
+  and PWA.
+- Fixed in-app updater bugs: repeated checks now detect known releases,
+  reopening refreshes state, downloads always verify SHA-256, and insecure
+  contexts are explained instead of misreported.
+- Community & Support is now a top-bar button (Telegram:
+  `https://t.me/avithegod_github`) in addition to Settings and the palette.
+
+### Security fixes
+- Reject downgraded KDF iteration counts in encrypted backup and `.wasync`
+  envelopes (parameters are outside the AES-GCM authentication tag).
+- Disabled production Prisma query logging, which included bound message text
+  and PIN hashes.
+- Corrected stale pairing-code marketing copy and the false "SQLCipher" comment.
+
+### Changed / limitations
+- Status-bar safe-area insets added so system icons no longer overlap the app
+  bar on edge-to-edge Android; front-page header and empty state tightened.
+- **Not implemented / not claimed**: encryption at rest, SQLCipher, biometric
+  unlock, a new secure-transfer protocol, paid or cloud services. No signing
+  key, application ID or existing user data was changed.
+
 ## [1.13.0] — 2026-12-03
 
 Media Intelligence: local attachment metadata, OCR, document safety, unified

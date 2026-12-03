@@ -1,13 +1,22 @@
 /**
  * Isomorphic AI core — shared by the server route (POST /api/ai) and the
- * device transport's direct-Gemini client (src/lib/device-ai.ts).
+ * device transport's direct-to-provider client (src/lib/device-ai.ts).
  *
  * Everything here is runtime-agnostic: no Node APIs, no DOM, no Prisma —
  * just fetch + timers, so the exact same prompt assembly runs on the server
  * and inside the standalone APK. The route keeps only the parts that touch
  * its database (resolving a chatId into transcript lines) and the built-in
  * provider fallback; the device client keeps only the key lookup.
+ *
+ * Keys are supplied by the user and sent directly to the selected provider;
+ * they are never stored server-side or included in an error message.
  */
+
+import {
+  getProvider,
+  normalizeAiConfig,
+  type AiConfig,
+} from './ai-providers'
 
 /** Modes shared by both transports. */
 export type AiMode = 'translate' | 'explain' | 'reply' | 'summarize' | 'ask'
@@ -54,7 +63,7 @@ export const MEDIA_LABELS: Record<string, string> = {
   deleted: '[deleted message]',
 }
 
-/** Error carrying a user-facing message from prompt validation / Gemini. */
+/** Error carrying a user-facing message from prompt validation / the provider. */
 export class AiError extends Error {
   constructor(message: string) {
     super(message)
@@ -209,7 +218,7 @@ export function buildAskPrompt(
 }
 
 /* ------------------------------------------------------------------ */
-/* Gemini REST call — identical for server passthrough + direct device */
+/* Provider calls — identical for server passthrough + direct device   */
 /* ------------------------------------------------------------------ */
 
 interface GeminiResponse {
@@ -220,63 +229,165 @@ interface GeminiResponse {
   }[]
 }
 
+interface ChatCompletionResponse {
+  choices?: { message?: { content?: unknown } }[]
+}
+
+interface AnthropicResponse {
+  content?: { type?: unknown; text?: unknown }[]
+}
+
+interface ProviderRequest {
+  url: string
+  headers: Record<string, string>
+  body: Record<string, unknown>
+}
+
+/** Build the wire request for one provider. Keys go where that provider
+ *  expects them: in the URL for Gemini, in a header for the others. */
+function buildProviderRequest(
+  config: AiConfig,
+  systemPrompt: string,
+  userText: string
+): ProviderRequest {
+  const provider = getProvider(config.provider)
+  const model = config.model || provider.defaultModel
+  const baseUrl = (config.baseUrl || provider.baseUrl || '').replace(/\/+$/, '')
+
+  if (config.provider === 'gemini') {
+    return {
+      url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.key)}`,
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: 'user', parts: [{ text: userText }] }],
+        generationConfig: { temperature: 0.7 },
+      },
+    }
+  }
+
+  if (config.provider === 'anthropic') {
+    return {
+      url: `${baseUrl}/messages`,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': config.key,
+        'anthropic-version': '2023-06-01',
+      },
+      body: {
+        model,
+        max_tokens: 2048,
+        system: systemPrompt,
+        messages: [{ role: 'user', content: userText }],
+      },
+    }
+  }
+
+  // OpenAI and OpenRouter share the chat-completions wire format.
+  return {
+    url: `${baseUrl}/chat/completions`,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${config.key}`,
+    },
+    body: {
+      model,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userText },
+      ],
+      temperature: 0.7,
+    },
+  }
+}
+
+/** Extract visible text for each provider, or '' when the shape is wrong. */
+function responseText(providerId: AiConfig['provider'], data: unknown): string {
+  if (providerId === 'gemini') {
+    const gemini = data as GeminiResponse | null
+    return (gemini?.candidates?.[0]?.content?.parts ?? [])
+      .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+      .join('')
+      .trim()
+  }
+  if (providerId === 'anthropic') {
+    const anthropic = data as AnthropicResponse | null
+    return (anthropic?.content ?? [])
+      .map((block) =>
+        block?.type === 'text' && typeof block.text === 'string'
+          ? block.text
+          : ''
+      )
+      .join('')
+      .trim()
+  }
+  const chat = data as ChatCompletionResponse | null
+  const content = chat?.choices?.[0]?.message?.content
+  return typeof content === 'string' ? content.trim() : ''
+}
+
 /**
- * One generateContent call against the caller's own Google Gemini key
- * (gemini-2.0-flash). Throws AiError with user-friendly copy on rejection —
- * never leaks the raw HTTP error or the key.
+ * One request against the user's chosen AI provider with their own key.
+ * Keys are supplied by the user and sent directly to that provider — the
+ * app never stores them on a server. Throws AiError with user-friendly copy
+ * on rejection: never leaks the raw HTTP error, response body or key.
  */
+export async function callAi(
+  config: AiConfig,
+  systemPrompt: string,
+  userText: string,
+  signal?: AbortSignal
+): Promise<string> {
+  const cfg = normalizeAiConfig(config)
+  const label = getProvider(cfg.provider).label
+  if (!cfg.key) {
+    throw new AiError(`Add your ${label} API key in Settings → AI`)
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS)
+  const onOuterAbort = () => controller.abort()
+  signal?.addEventListener('abort', onOuterAbort, { once: true })
+  try {
+    const request = buildProviderRequest(cfg, systemPrompt, userText)
+    const res = await fetch(request.url, {
+      method: 'POST',
+      headers: request.headers,
+      body: JSON.stringify(request.body),
+      signal: controller.signal,
+    })
+    if (!res.ok) {
+      await res.text().catch(() => '') // release the socket, never echo it
+      if (res.status === 400 || res.status === 403) {
+        throw new AiError(
+          `That ${label} API key was rejected — check it in Settings`
+        )
+      }
+      if (res.status === 429) {
+        throw new AiError(`${label} rate limit reached — try again in a minute`)
+      }
+      throw new AiError(`${label} request failed — try again`)
+    }
+    const data = await res.json().catch(() => null)
+    const result = responseText(cfg.provider, data)
+    if (!result) throw new AiError(`${label} request failed — try again`)
+    return result
+  } catch (err) {
+    if (err instanceof AiError) throw err
+    // Abort (timeout) or network failure → generic friendly message
+    throw new AiError(`${label} request failed — try again`)
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onOuterAbort)
+  }
+}
+
+/** Compatibility wrapper for the original Gemini-only callers. */
 export async function callGemini(
   key: string,
   systemPrompt: string,
   userText: string,
   signal?: AbortSignal
 ): Promise<string> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS)
-  const onOuterAbort = () => controller.abort()
-  signal?.addEventListener('abort', onOuterAbort, { once: true })
-  try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(key)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: 'user', parts: [{ text: userText }] }],
-          generationConfig: { temperature: 0.7 },
-        }),
-        signal: controller.signal,
-      }
-    )
-    if (!res.ok) {
-      await res.text().catch(() => '') // release the socket
-      if (res.status === 400 || res.status === 403) {
-        throw new AiError(
-          'That Gemini API key was rejected — check it in Settings'
-        )
-      }
-      if (res.status === 429) {
-        throw new AiError(
-          'Gemini rate limit reached — try again in a minute'
-        )
-      }
-      throw new AiError('Gemini request failed — try again')
-    }
-    const data = (await res.json().catch(() => null)) as GeminiResponse | null
-    const parts = data?.candidates?.[0]?.content?.parts ?? []
-    const result = parts
-      .map((p) => (typeof p?.text === 'string' ? p.text : ''))
-      .join('')
-      .trim()
-    if (!result) throw new AiError('Gemini request failed — try again')
-    return result
-  } catch (err) {
-    if (err instanceof AiError) throw err
-    // Abort (timeout) or network failure → generic friendly message
-    throw new AiError('Gemini request failed — try again')
-  } finally {
-    clearTimeout(timer)
-    signal?.removeEventListener('abort', onOuterAbort)
-  }
+  return callAi({ provider: 'gemini', key }, systemPrompt, userText, signal)
 }

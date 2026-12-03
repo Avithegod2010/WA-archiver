@@ -6,6 +6,7 @@ import { WhatsAppLogo } from './icons'
 import { cn } from '@/lib/utils'
 import { useData } from './data-provider'
 import { lockStatus, lockVerify } from '@/lib/data/lock-client'
+import { haptic } from '@/lib/haptics'
 
 /** Window event dispatched whenever the server-side lock state may have changed. */
 export const LOCK_CHANGED_EVENT = 'wa-lock-changed'
@@ -85,6 +86,7 @@ export function AppLock() {
   }, [])
 
   const fail = useCallback((message: string) => {
+    haptic.warning()
     setPin('')
     setShake(true)
     if (shakeTimerRef.current) clearTimeout(shakeTimerRef.current)
@@ -101,6 +103,7 @@ export function AppLock() {
       verifyingRef.current = true
       try {
         await lockVerify(mode, data, code)
+        haptic.success()
         setPin('')
         setError(null)
         setLocked(false)

@@ -1337,11 +1337,14 @@ export function ChatList({
       />
 
       {/* List header */}
-      <div className="bg-(--wa-appbar) px-4 pb-2 pt-3">
+      <div
+        className="bg-(--wa-appbar) px-4 pb-2"
+        style={{ paddingTop: 'calc(var(--wa-safe-top) + 0.75rem)' }}
+      >
         <div className="flex items-center justify-between">
-          <h1 className="text-[19px] font-semibold text-white dark:text-(--wa-text)">
+          <h2 className="text-[17px] font-semibold leading-6 text-white dark:text-(--wa-text)">
             {t('chats.title')}
-          </h1>
+          </h2>
           <div className="flex items-center gap-1">
             <Button
               size="icon"
@@ -1568,13 +1571,13 @@ export function ChatList({
             ))}
           </div>
         ) : chats.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center px-8 py-10 text-center">
+          <div className="flex min-h-full flex-col items-center justify-center px-4 py-8 text-center sm:px-8 sm:py-10">
             <div
               className={cn(
-                'flex w-full flex-col items-center rounded-2xl border-2 border-dashed px-6 py-10 transition-colors',
+                'flex w-full max-w-sm flex-col items-center rounded-2xl border-2 border-dashed px-4 py-8 transition-colors sm:px-6 sm:py-10',
                 dragOver
                   ? 'border-(--wa-accent) bg-(--wa-accent)/5'
-                  : 'border-black/15 dark:border-white/15'
+                  : 'border-black/25 dark:border-white/25'
               )}
             >
               <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-(--wa-accent)/10">
@@ -1583,7 +1586,7 @@ export function ChatList({
               <p className="text-[15px] font-medium text-(--wa-text)">
                 {t('chats.empty.importTitle')}
               </p>
-              <p className="mt-2 max-w-[260px] text-[13px] leading-relaxed text-(--wa-text-2)">
+              <p className="mt-2 max-w-[280px] text-[13px] leading-relaxed text-(--wa-text-2) sm:text-[14px]">
                 {t('chats.empty.importBodyPre')} <b>.zip</b>{' '}
                 {t('chats.empty.importBodyMid')} <b>.txt</b>{' '}
                 {t('chats.empty.importBodyPost')}

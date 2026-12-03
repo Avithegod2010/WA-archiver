@@ -260,4 +260,28 @@ working without a PIN there.
 | security headers on responses | CSP + nosniff + DENY present ✅ |
 | Android merged manifest | `allowBackup=false`, backup/transfer exclusions ✅ |
 | Android release without keystore | build fails as intended ✅ |
+## v1.14 threat model review (local, no independent audit)
+
+Scope reviewed: v1.9.2 lock/PIN hardening, v1.10 archive engine, v1.12
+performance/updater, v1.13 media intelligence, and the new v1.14 vaults.
+
+| Asset / boundary | Current protection | Residual risk |
+|---|---|---|
+| Live chat database (server) | App-lock gate + OS file permissions | Plaintext SQLite; root/DB access reads everything |
+| Live chat database (APK) | App sandbox + Android FBE; `allowBackup=false` | Native SQLite opened with `no-encryption`; no SQLCipher protection despite plugin capability |
+| Browser OPFS / IndexedDB | Origin-scoped storage | Plaintext SQL image and media Blobs; browser-profile access reads everything |
+| PIN | Server scrypt hash / device salted hash; throttling on server | Not an encryption key; device lock is UI-only and bypassable by script |
+| Vaults | Local membership metadata only | **Not a security boundary**; cross-vault search/analytics/export leakage possible |
+| Biometrics | Not implemented | Do not treat PIN lock as biometric or hardware-backed |
+| Encrypted backup / `.wasync` | PBKDF2-SHA256 (310k) + AES-GCM-256 | KDF metadata is outside the AEAD tag; iteration downgrade now rejected; passphrase shared out of band; media not included |
+| Transfer | Encrypted `.wasync` + SHA-256 fingerprint | Fingerprint is an unkeyed digest, not sender authentication; no PAKE |
+| Cloud sync | Payload encrypted before upload | Provider sees metadata/credentials; local privacy switches are client-side only |
+| Updater | SHA-256 verification against published sums | Requires HTTPS/localhost for WebCrypto |
+
+Verified in this release: KDF downgrade rejection, disabled production query
+logging, corrected UI copy about pairing and SQLCipher, updater verification
+and repeatable checks. Not independently reviewed: vault isolation, envelope
+protocol, biometric-like flows (absent), and SQLCipher enablement (absent).
+Do not describe v1.14 vaults or transfer as production-ready cryptography.
+
 | DNS-resolved + mapped/NAT64 IPv6 private addresses | rejected by guard unit tests ✅ (`test:security`) |

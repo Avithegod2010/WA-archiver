@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- WA Archiver app icon: dark carbon tile + neon chat bubble (v1.3 rebrand) -->
+  <!-- WA Archiver app icon: dark carbon tile + centred neon chat bubble -->
   <defs>
     <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#262B2F"/>
@@ -12,12 +12,12 @@
   </defs>
   <rect width="512" height="512" rx="112" fill="url(#tile)"/>
   <g filter="url(#glow)">
-    <path d="M204 118 H308 C381 118 438 170 438 236 C438 302 381 354 308 354 H266 L196 424 C188 432 175 425 177 414 L191 348 C127 332 74 288 74 236 C74 170 131 118 204 118 Z"
-          fill="none" stroke="#8CE68C" stroke-width="24" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M174 158 H338 C396 158 424 196 424 244 C424 292 396 330 338 330 H282 L214 392 C206 400 193 393 195 382 L207 330 C159 315 112 282 112 244 C112 196 140 158 174 158 Z"
+          fill="none" stroke="#8CE68C" stroke-width="22" stroke-linejoin="round" stroke-linecap="round"/>
     <g fill="#A3E635">
-      <circle cx="186" cy="236" r="16"/>
-      <circle cx="256" cy="236" r="16"/>
-      <circle cx="326" cy="236" r="16"/>
+      <circle cx="190" cy="244" r="15"/>
+      <circle cx="256" cy="244" r="15"/>
+      <circle cx="322" cy="244" r="15"/>
     </g>
   </g>
 </svg>
