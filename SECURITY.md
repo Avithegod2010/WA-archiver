@@ -17,7 +17,9 @@ Synthetic reproductions are enough.
 
 | Version | Supported |
 |---|---|
-| 1.9.2 and later | Yes — security fixes land here |
+| 1.12.0 and later | Yes - security fixes land here |
+| 1.10.0 | Yes - previous stable release |
+| 1.9.2 | Security fixes only |
 | 1.9.1 and earlier | No |
 
 ## Scope

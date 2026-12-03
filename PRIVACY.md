@@ -1,7 +1,7 @@
 # Privacy Policy
 
 **WA Archiver** — https://github.com/Avithegod2010/WA-archiver
-**Effective date:** 2026-12-03 · **App version:** 1.9.2+
+**Effective date:** 2026-12-03 · **App version:** 1.12.0+
 
 ## The short version
 

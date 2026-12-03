@@ -122,7 +122,7 @@ export function buildWhatsAppText(messages: ExportMessage[]): string {
 /** Sanitize a chat title into a safe download filename fragment. */
 export function safeFileTitle(title: string): string {
   return (title || 'chat')
-    .replace(/[^\w\- ]+/g, '')
+    .replace(/[^\p{L}\p{N}\p{M}\- ]+/gu, '')
     .trim()
     .slice(0, 80)
 }

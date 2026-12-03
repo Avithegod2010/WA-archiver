@@ -6,9 +6,9 @@
  * the incoming rows — correct for first imports, wrong for re-imports of an
  * updated export (everything duplicates). mergeParsedIntoChat() instead:
  *
- *   1. fingerprints the existing transcript with makeMsgKey (ts|sender|body|
- *      type FNV-1a) and keeps only genuinely-new messages (self-duplicates
- *      inside the batch are dropped too),
+ *   1. fingerprints existing and incoming rows with messageFingerprint (the
+ *      v2 ts|sender|body|type key) and keeps only genuinely-new messages
+ *      (self-duplicates inside the batch are dropped too),
  *   2. appends them after the current max idx (no idx collisions),
  *   3. re-indexes the chat by timestamp — only when incoming rows are older
  *      than existing ones (the common "updated export" case stays append-only),
@@ -22,14 +22,14 @@
 import { db } from '@/lib/db'
 import type { Prisma } from '@prisma/client'
 import { refreshChatAggregates } from '@/lib/chat-service'
-import { makeMsgKey } from '@/lib/import-dedup'
+import { messageFingerprint } from '@/lib/archive/fingerprint'
 import type { ParseResult } from '@/lib/whatsapp-parser'
 
 export interface ServerMergeResult {
   chatId: string
   /** Rows actually written (0 when everything was a duplicate). */
   added: number
-  /** Exact duplicates skipped (ts|sender|body|type fingerprints). */
+  /** Exact duplicates skipped (v2 ts|sender|body|type fingerprints). */
   duplicatesSkipped: number
 }
 
@@ -58,7 +58,7 @@ export async function mergeParsedIntoChat(opts: {
   const keys = new Set<string>()
   let maxExistingMs = Number.NEGATIVE_INFINITY
   for (const r of existing) {
-    keys.add(makeMsgKey(r))
+    keys.add(messageFingerprint(r))
     const t = msOf(r.ts)
     if (!Number.isNaN(t) && t > maxExistingMs) maxExistingMs = t
   }
@@ -68,7 +68,8 @@ export async function mergeParsedIntoChat(opts: {
   let duplicatesSkipped = 0
   let oldestIncomingMs = Number.POSITIVE_INFINITY
   for (const m of parsed.messages) {
-    if (keys.has(makeMsgKey(m))) {
+    const key = messageFingerprint(m)
+    if (keys.has(key)) {
       duplicatesSkipped++
       continue
     }
@@ -76,6 +77,7 @@ export async function mergeParsedIntoChat(opts: {
     if (!Number.isNaN(t)) {
       if (t < oldestIncomingMs) oldestIncomingMs = t
     }
+    keys.add(key)
     incoming.push(m)
   }
 

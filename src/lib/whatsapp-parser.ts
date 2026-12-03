@@ -15,6 +15,18 @@ import {
   type ReplyQuote,
   type RoundtripReaction,
 } from './whatsapp-roundtrip'
+import {
+  describeTimestampFormat,
+  detectTimestampFormat,
+  normalizeUnicodeDigits,
+  parseTimestampLine,
+  stripDirectionalMarks,
+} from './archive/datetime'
+import type {
+  ArchiveParseOptions,
+  ArchiveWarning,
+  DetectedTimestampFormat,
+} from './archive/types'
 
 export type MessageType =
   | 'text'
@@ -53,9 +65,19 @@ export interface ParseResult {
   participants: string[]
   isGroup: boolean
   dateOrder: 'dmy' | 'mdy'
+  /** Parse diagnostics, with 1-based source line numbers where applicable. */
+  warnings: ArchiveWarning[]
+  /** Header/noise/invalid lines retained verbatim — never emitted as messages. */
+  unparsedLines: string[]
+  /** Timestamp shape inferred from the export (or forced by options). */
+  detectedFormat: DetectedTimestampFormat
+  /** Number of lines whose day/month order was ambiguous. */
+  ambiguousDates: number
 }
 
-const INVISIBLE_RE = /[\u200e\u200f\u202a-\u202e\u2066-\u2069\uFEFF]/g
+/** Group notices across the languages WhatsApp exports actually ship in. */
+const GROUP_NOTICE_RE =
+  /(created group|group created|joined using this group|changed the subject|added you to the group|removed you from the group|left the group|you were added|created the group|ग्रुप बनाया|समूह बनाया|ग्रुप में शामिल|विषय बदला|गट तयार केला|गटात सामील|विषय बदलला|گروپ بنایا|گروپ میں شامل|عنوان تبدیل|குழு உருவாக்கப்பட்டது|குழுவில் சேர்ந்தது|தலைப்பு மாற்றப்பட்டது|gruppe erstellt|gruppenbeitritt|グループを作成|创建了群组)/i
 
 // [12/03/2024, 14:23:11] | 12/03/2024, 14:23 - | [15/06/2024, 9:05 PM]
 const TS_RE =
@@ -104,8 +126,8 @@ export function isMediaFilename(name: string): boolean {
   return MEDIA_EXT_RE.test(name.trim())
 }
 
-interface Segment {
-  groups: RegExpMatchArray
+interface ParsedSegment {
+  date: Date
   rest: string
 }
 
@@ -159,16 +181,6 @@ function buildDate(m: RegExpMatchArray, order: 'dmy' | 'mdy'): Date | null {
     return null
   }
   return d
-}
-
-function detectOrder(raws: RegExpMatchArray[]): 'dmy' | 'mdy' {
-  for (const m of raws) {
-    const a = parseInt(m[1], 10)
-    const b = parseInt(m[2], 10)
-    if (a > 12) return 'dmy'
-    if (b > 12) return 'mdy'
-  }
-  return 'dmy'
 }
 
 function classifySenderMessage(body: string): {
@@ -259,27 +271,109 @@ function classifySenderMessage(body: string): {
   return { type: 'text', mediaName: null, body: text }
 }
 
-export function parseWhatsAppText(raw: string): ParseResult {
-  const text = raw.replace(INVISIBLE_RE, '')
-  const lines = text.split(/\r\n|\r|\n/)
+export function parseWhatsAppText(
+  raw: string,
+  options: ArchiveParseOptions = {}
+): ParseResult {
+  // Keep the original lines for verbatim `unparsedLines`; parse a mark-stripped
+  // copy exactly as the legacy parser did.
+  const rawLines = String(raw ?? '').split(/\r\n|\r|\n/)
+  const lines = rawLines.map((line) => stripDirectionalMarks(line))
 
-  const segments: Segment[] = []
-  for (const line of lines) {
-    const m = line.match(TS_RE)
-    if (m) {
-      segments.push({ groups: m, rest: line.slice(m[0].length) })
-    } else if (segments.length > 0 && line.trim().length > 0) {
-      segments[segments.length - 1].rest += '\n' + line
+  const detected = detectTimestampFormat(lines, options)
+  const order: 'dmy' | 'mdy' = detected.order === 'mdy' ? 'mdy' : 'dmy'
+  const warnings: ArchiveWarning[] = []
+  const unparsedLines: string[] = []
+  const segments: ParsedSegment[] = []
+  let ambiguousDates = 0
+  // Large exports must not produce 100k warning objects / retained strings.
+  const diagnosticCounts = new Map<string, number>()
+  let suppressedDiagnostics = 0
+  const MAX_WARNINGS_PER_CODE = 100
+  const MAX_UNPARSED_LINES = 200
+
+  const keep = (index: number): void => {
+    if (options.preserveUnparsed === false) return
+    if (unparsedLines.length < MAX_UNPARSED_LINES) unparsedLines.push(rawLines[index])
+    else suppressedDiagnostics++
+  }
+  const warn = (
+    code: string,
+    message: string,
+    index: number,
+    detail?: string
+  ): void => {
+    const count = (diagnosticCounts.get(code) ?? 0) + 1
+    diagnosticCounts.set(code, count)
+    if (count > MAX_WARNINGS_PER_CODE) {
+      suppressedDiagnostics++
+      return
     }
-    // Lines before the first timestamp are ignored (headers/BOM noise)
+    warnings.push({
+      code,
+      message,
+      line: index + 1,
+      detail: (detail ?? '').slice(0, 120),
+    })
   }
 
-  const order = detectOrder(segments.map((s) => s.groups))
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const parsed = parseTimestampLine(line, detected, options)
+    if (parsed) {
+      segments.push({ date: parsed.date, rest: parsed.rest })
+      if (parsed.ambiguous) {
+        ambiguousDates++
+        warn(
+          'date.ambiguous',
+          `Day/month order was ambiguous; assumed ${order === 'mdy' ? 'month first' : 'day first'}.`,
+          i,
+          parsed.matched
+        )
+      }
+      if (parsed.yearInferred) {
+        warn(
+          'date.year-inferred',
+          'Timestamp had no year; a year was inferred.',
+          i,
+          parsed.matched
+        )
+      }
+      continue
+    }
+
+    // Legacy fallback: the original timestamp grammar (and its `buildDate`)
+    // stays available so unusual but historically accepted rows keep parsing.
+    const normalized = normalizeUnicodeDigits(line)
+    const fallback = normalized.match(TS_RE)
+    if (fallback) {
+      const legacyDate = buildDate(fallback, order)
+      if (legacyDate) {
+        segments.push({
+          date: legacyDate,
+          rest: normalized.slice(fallback[0].length),
+        })
+        continue
+      }
+      warn('date.invalid', 'Timestamp is not a valid calendar date.', i, line)
+      keep(i)
+      continue
+    }
+
+    if (line.trim().length === 0) continue
+    if (segments.length > 0) {
+      segments[segments.length - 1].rest += '\n' + line
+      continue
+    }
+    // Header / BOM / noise before the first timestamp is no longer dropped.
+    keep(i)
+    warn('line.unparsed', 'Line is not a timestamp or a message continuation.', i, line)
+  }
+
   const messages: ParsedMessage[] = []
 
   for (const seg of segments) {
-    const ts = buildDate(seg.groups, order)
-    if (!ts) continue
+    const ts = seg.date
 
     let rest = seg.rest.replace(/^\s+/, '')
     let sender: string | null = null
@@ -349,13 +443,40 @@ export function parseWhatsAppText(raw: string): ParseResult {
 
   // Group detection: 3+ distinct senders, or explicit group system notices
   const hasGroupNotice = linked.some(
-    (m) =>
-      m.type === 'system' &&
-      /(created group|joined using this group|changed the subject)/i.test(m.body)
+    (m) => m.type === 'system' && GROUP_NOTICE_RE.test(m.body)
   )
   const isGroup = participants.length > 2 || hasGroupNotice
 
-  return { messages: linked, participants, isGroup, dateOrder: order }
+  const detectedFormat: DetectedTimestampFormat = {
+    order,
+    separator: detected.separator,
+    clock: detected.clock,
+    hasSeconds: detected.hasSeconds,
+    yearFormat: detected.yearFormat,
+    timezone: options.timezone !== undefined ? options.timezone : detected.timezone,
+    locale: detected.locale,
+    ambiguousDates,
+    confidence: detected.confidence,
+    description: '',
+  }
+  detectedFormat.description = describeTimestampFormat(detectedFormat)
+  if (suppressedDiagnostics > 0) {
+    warnings.push({
+      code: 'diagnostics.truncated',
+      message: `${suppressedDiagnostics} additional parser warnings or unparsed lines were omitted to keep the preview bounded.`,
+    })
+  }
+
+  return {
+    messages: linked,
+    participants,
+    isGroup,
+    dateOrder: order,
+    warnings,
+    unparsedLines,
+    detectedFormat,
+    ambiguousDates,
+  }
 }
 
 /** Derive a chat title from the export filename. */

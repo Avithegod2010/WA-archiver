@@ -26,9 +26,9 @@ The bundle is attached to every GitHub Release since **v1.7.0** as
    - Content rating questionnaire → Everyone
    - Target audience: 13+ · Ads: **No ads**
 6. **Production → Create release**: upload
-   `WA-Archiver-v1.8.1-release.aab` (versionCode 11), release notes =
-   the v1.8.1 section of `CHANGELOG.md` (the CI also appends the
-   v1.8.0…v1.8.1 compare link automatically).
+   the v1.10.0 release AAB (versionCode 15), release notes =
+   the v1.10.0 section of `CHANGELOG.md` (the CI also appends the
+   v1.9.2…v1.10.0 compare link automatically).
 7. Submit for review. First review typically 1–7 days.
 
 > Tips: Data-safety "No data collected" matches PRIVACY.md exactly — reviewers

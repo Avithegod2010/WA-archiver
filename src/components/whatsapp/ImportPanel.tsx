@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   CheckCircle2,
@@ -22,7 +22,19 @@ import {
 // W1 — device-mode preview parsing runs in a Web Worker (with a transparent
 // fallback to the previous main-thread path inside parseExportFile itself).
 import { parseExportFile } from '@/lib/parse-worker-client'
-import { guessTitleFromFilename } from '@/lib/whatsapp-parser'
+import { guessTitleFromFilename, parseWhatsAppText } from '@/lib/whatsapp-parser'
+import {
+  extractSourceText,
+  preserveOriginal,
+  recordImport,
+  recordMerge,
+  sha256Text,
+} from '@/lib/archive/records'
+import { APP_VERSION } from '@/lib/version'
+import { recordTask } from '@/lib/archive/perf-log'
+import type { ArchiveWarning, DetectedTimestampFormat } from '@/lib/archive/types'
+import { buildAdvancedPreview, formatPreviewBytes } from '@/lib/archive/preview'
+import { buildMergePreview } from '@/lib/archive/fingerprint'
 import {
   findMergeCandidates,
   type ImportMergeCandidate,
@@ -214,6 +226,17 @@ export function ImportPanel({
   // voice-note files on the server; '1'/absent keeps the default behavior).
   // Deliberately NOT reset between imports so a retry keeps the choice.
   const [includeAudio, setIncludeAudio] = useState(true)
+  // v1.10 — optional, non-destructive preservation of the original export.
+  const [keepOriginal, setKeepOriginal] = useState(false)
+  // v1.10 — manual date interpretation overrides for uncertain exports.
+  const [dateFormat, setDateFormat] = useState('')
+  const [timezone, setTimezone] = useState('')
+  const [mergePreview, setMergePreview] = useState<{
+    newCount: number
+    duplicateCount: number
+    conflictCount: number
+    overlap: string
+  } | null>(null)
 
   // B1 parity — server transport: candidates detected BEFORE upload (the
   // device path finds them during parsing). The user picks merge-vs-new in
@@ -226,6 +249,7 @@ export function ImportPanel({
   const [choiceTargetId, setChoiceTargetId] = useState<string>('__new__')
 
   const abortRef = useRef<AbortController | null>(null)
+  const importStartedRef = useRef(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const keyRef = useRef(0)
   const listRef = useRef<HTMLDivElement>(null)
@@ -256,6 +280,150 @@ export function ImportPanel({
     runIdRef.current += 1
   }, [])
 
+  /**
+   * Capture the message ids of a chat so a merge can be undone precisely.
+   * Returns null on failure — an empty array would make every existing
+   * message look newly added and turn Undo into a destructive action.
+   */
+  const captureMessageIds = useCallback(
+    async (chatId: string): Promise<string[] | null> => {
+      try {
+        const detail = await dataClient.getChatDetail(chatId)
+        return detail.messages.map((m) => m.id)
+      } catch {
+        return null
+      }
+    },
+    [dataClient],
+  )
+
+  /** Record the import in the history center and optionally keep the source. */
+  const persistImportRecord = useCallback(
+    async (
+      file: File,
+      opts: {
+        chatId: string
+        title: string
+        kind: 'new' | 'merge'
+        messagesAdded: number
+        duplicatesSkipped: number
+        warnings?: ArchiveWarning[]
+        dateFormat?: DetectedTimestampFormat | null
+        addedMessageIds?: string[]
+        preMergeMessageIds?: string[]
+      },
+    ) => {
+      let originalId: string | null = null
+      let checksum: string | null = null
+      if (keepOriginal) {
+        const source = await extractSourceText(file)
+        if (source) {
+          checksum = await sha256Text(source.text)
+          const original = preserveOriginal({
+            fileName: source.fileName,
+            sourceText: source.text,
+            checksum,
+            parserVersion: APP_VERSION,
+            unparsedLines: (opts.warnings ?? [])
+              .filter((w) => w.code === 'line.unparsed')
+              .map((w) => w.detail ?? w.message),
+            chatId: opts.chatId,
+          })
+          originalId = original?.id ?? null
+          if (!original) {
+            toast.warning(
+              'The original export could not be preserved — storage is full or the file is too large.',
+            )
+          }
+        } else {
+          toast.warning('The original transcript could not be read from this archive.')
+        }
+      }
+
+      recordImport({
+        kind: opts.kind,
+        fileName: file.name,
+        title: opts.title,
+        chatId: opts.chatId,
+        parserVersion: APP_VERSION,
+        messagesAdded: opts.messagesAdded,
+        duplicatesSkipped: opts.duplicatesSkipped,
+        attachmentsAdded: 0,
+        missingAttachments: 0,
+        warnings: opts.warnings,
+        dateFormat: opts.dateFormat,
+        addedMessageIds: opts.addedMessageIds,
+        preMergeMessageIds: opts.preMergeMessageIds,
+        originalId,
+        checksum,
+      })
+
+      if (importStartedRef.current > 0) {
+        recordTask(opts.kind === 'merge' ? 'import:merge' : 'import:new', performance.now() - importStartedRef.current)
+        importStartedRef.current = 0
+      }
+
+      if (opts.kind === 'merge') {
+        recordMerge({
+          source: file.name,
+          targetChatId: opts.chatId,
+          targetTitle: opts.title,
+          added: opts.messagesAdded,
+          duplicatesSkipped: opts.duplicatesSkipped,
+          conflicts: 0,
+          addedMessageIds: opts.addedMessageIds,
+          preMergeMessageIds: opts.preMergeMessageIds,
+        })
+      }
+    },
+    [keepOriginal],
+  )
+
+  /** v1.10 — merge conflict / overlap preview for the selected target. */
+  useEffect(() => {
+    // Stale results are hidden by the render guard; no synchronous setState
+    // here (React's lint rule disallows cascading effect updates).
+    if (phase !== 'choice' || choiceTargetId === '__new__' || !previewData) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const detail = await dataClient.getChatDetail(choiceTargetId)
+        if (cancelled) return
+        const existing = detail.messages.map((m) => ({
+          id: m.id,
+          ts: m.ts,
+          sender: m.sender,
+          body: m.body,
+          type: m.type,
+          mediaName: m.mediaName,
+        }))
+        const incoming = previewData.parsed.messages.map((m) => ({
+          ts: m.ts,
+          sender: m.sender,
+          body: m.body,
+          type: m.type,
+          mediaName: m.mediaName,
+        }))
+        const preview = buildMergePreview(existing, incoming)
+        if (cancelled) return
+        setMergePreview({
+          newCount: preview.newCount,
+          duplicateCount: preview.duplicateCount,
+          conflictCount: preview.conflictCount,
+          overlap:
+            preview.overlapStart && preview.overlapEnd
+              ? `${new Date(preview.overlapStart).toLocaleDateString()} – ${new Date(preview.overlapEnd).toLocaleDateString()}`
+              : 'none detected',
+        })
+      } catch {
+        if (!cancelled) setMergePreview(null)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [phase, choiceTargetId, previewData, dataClient])
+
   const handleOpenChange = useCallback(
     (v: boolean) => {
       if (!v) {
@@ -280,6 +448,8 @@ export function ImportPanel({
       const fd = new FormData()
       fd.append('file', file)
       fd.append('includeAudio', includeAudio ? '1' : '0')
+      if (dateFormat) fd.append('dateFormat', dateFormat)
+      if (timezone) fd.append('timezone', timezone)
 
       void (async () => {
         try {
@@ -318,6 +488,14 @@ export function ImportPanel({
               setImportedCount(count)
               setPhase('success')
               toast.success(`Imported ${count.toLocaleString()} messages`)
+              void persistImportRecord(file, {
+                chatId: ids[0] ?? '',
+                title: e.chat ?? guessTitleFromFilename(file.name),
+                kind: 'new',
+                messagesAdded: count,
+                duplicatesSkipped: 0,
+                addedMessageIds: [],
+              })
             },
             onError: (message) => {
               setErrorMsg(message)
@@ -348,10 +526,13 @@ export function ImportPanel({
       setParsed(0)
       void (async () => {
         try {
+          const beforeIds = await captureMessageIds(target.id)
           const fd = new FormData()
           fd.append('file', file)
           fd.append('includeAudio', includeAudio ? '1' : '0')
           fd.append('mergeIntoChatId', target.id)
+          if (dateFormat) fd.append('dateFormat', dateFormat)
+          if (timezone) fd.append('timezone', timezone)
           const res = await fetch('/api/import', {
             method: 'POST',
             body: fd,
@@ -384,6 +565,23 @@ export function ImportPanel({
           toast.success(
             `Merged: ${added.toLocaleString()} new, ${skipped.toLocaleString()} duplicates skipped`
           )
+          const afterIds = await captureMessageIds(json.chatId ?? target.id)
+          const safeBefore = beforeIds ?? []
+          const before = new Set(safeBefore)
+          const candidateIds = (afterIds ?? []).filter((id) => !before.has(id))
+          // Only trust the diff when both snapshots succeeded and the count
+          // matches the server-reported delta. Otherwise undo stays disabled.
+          const idsTrusted =
+            beforeIds !== null && afterIds !== null && candidateIds.length === added
+          void persistImportRecord(file, {
+            chatId: json.chatId ?? target.id,
+            title: target.title,
+            kind: 'merge',
+            messagesAdded: added,
+            duplicatesSkipped: skipped,
+            addedMessageIds: idsTrusted ? candidateIds : [],
+            preMergeMessageIds: idsTrusted ? safeBefore : [],
+          })
         } catch {
           if (runIdRef.current !== runId) return
           setErrorMsg(
@@ -424,6 +622,7 @@ export function ImportPanel({
       }
 
       reset()
+      importStartedRef.current = performance.now()
       setPhase('running')
       setFileName(file.name)
 
@@ -473,7 +672,7 @@ export function ImportPanel({
             // parseExportFile (falls back to previewDeviceImport on the main
             // thread whenever the worker is unavailable). Media extraction
             // stays on the main thread in commitDeviceImport below.
-            const data = await parseExportFile(file, {
+            let data = await parseExportFile(file, {
               onProgress: (p) => {
                 if (runIdRef.current !== runId) return
                 setStage(p.phase)
@@ -487,6 +686,43 @@ export function ImportPanel({
               },
             })
             if (runIdRef.current !== runId) return
+            // v1.10 — manual overrides: re-read the untouched source with the
+            // chosen date format / timezone. Media extraction stays unchanged.
+            if (dateFormat || timezone) {
+              const source = await extractSourceText(file)
+              if (!source) {
+                toast.warning('The transcript could not be re-read — automatic date detection was kept.')
+              } else {
+                const reparsed = parseWhatsAppText(source.text, {
+                  dateFormat: dateFormat || undefined,
+                  timezone: timezone || undefined,
+                })
+                let firstAt = data.summary.firstAt
+                let lastAt = data.summary.lastAt
+                for (const m of reparsed.messages) {
+                  const iso = new Date(m.ts).toISOString()
+                  if (!firstAt || iso < firstAt) firstAt = iso
+                  if (!lastAt || iso > lastAt) lastAt = iso
+                }
+                const counts = new Map<string, number>()
+                for (const m of reparsed.messages) {
+                  if (m.sender) counts.set(m.sender, (counts.get(m.sender) ?? 0) + 1)
+                }
+                data = {
+                  ...data,
+                  parsed: reparsed,
+                  summary: {
+                    ...data.summary,
+                    totalMessages: reparsed.messages.length,
+                    firstAt,
+                    lastAt,
+                    senders: [...counts.entries()]
+                      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+                      .map(([name, count]) => ({ name, count })),
+                  },
+                }
+              }
+            }
             // B1 — surface existing chats this export could merge into.
             // Matching is best-effort: a failed listChats just means no
             // merge option (plain import keeps working).
@@ -538,6 +774,7 @@ export function ImportPanel({
       const runId = runIdRef.current
       void (async () => {
         try {
+          const beforeIds = mergeIntoChatId ? await captureMessageIds(mergeIntoChatId) : null
           const result = await commitDeviceImport(previewData, selection, {
             includeAudio,
             mergeIntoChatId,
@@ -574,6 +811,33 @@ export function ImportPanel({
               `Imported ${result.messages.toLocaleString()} messages`
             )
           }
+          const parsed = previewData.parsed as unknown as {
+            warnings?: ArchiveWarning[]
+            detectedFormat?: DetectedTimestampFormat | null
+          }
+          let addedIds: string[] = []
+          let safeBefore: string[] = []
+          if (mergeIntoChatId) {
+            const afterIds = await captureMessageIds(result.chatId)
+            safeBefore = beforeIds ?? []
+            const before = new Set(safeBefore)
+            const candidateIds = (afterIds ?? []).filter((id) => !before.has(id))
+            const trusted =
+              beforeIds !== null && afterIds !== null && candidateIds.length === result.added
+            addedIds = trusted ? candidateIds : []
+            if (!trusted) safeBefore = []
+          }
+          void persistImportRecord(previewData.file, {
+            chatId: result.chatId,
+            title: result.title,
+            kind: result.merged ? 'merge' : 'new',
+            messagesAdded: result.merged ? result.added : result.messages,
+            duplicatesSkipped: result.merged ? result.duplicatesSkipped : 0,
+            warnings: parsed.warnings,
+            dateFormat: parsed.detectedFormat,
+            addedMessageIds: addedIds,
+            preMergeMessageIds: safeBefore,
+          })
         } catch (err) {
           if (runIdRef.current !== runId) return
           setErrorMsg(
@@ -587,7 +851,7 @@ export function ImportPanel({
         }
       })()
     },
-    [previewData, phase, includeAudio]
+    [previewData, phase, includeAudio, captureMessageIds, persistImportRecord]
   )
 
   const onPickFile = () => {
@@ -642,6 +906,16 @@ export function ImportPanel({
 
   const pct =
     total && total > 0 ? Math.min(100, (parsed / total) * 100) : null
+
+  const advancedPreview = previewData
+    ? buildAdvancedPreview({
+        parsed: previewData.parsed,
+        fileName: previewData.file.name,
+        title: previewData.summary.title,
+        sourceBytes: previewData.file.size,
+        existingChats: mergeCandidates,
+      })
+    : null
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -742,6 +1016,69 @@ export function ImportPanel({
           </div>
         )}
 
+        {phase === 'idle' && (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-(--wa-line) bg-(--wa-panel-2) px-3 py-2.5">
+            <label
+              htmlFor="import-keep-original"
+              className="min-w-0 cursor-pointer select-none"
+            >
+              <span className="block text-[12.5px] font-medium text-(--wa-text)">
+                Keep original export
+              </span>
+              <span className="mt-0.5 block text-[11.5px] leading-snug text-(--wa-text-2)">
+                Store the untouched transcript and its checksum so it can be
+                reparsed later. Never modifies your original file.
+              </span>
+            </label>
+            <Switch
+              id="import-keep-original"
+              checked={keepOriginal}
+              onCheckedChange={setKeepOriginal}
+              aria-label="Keep original export"
+            />
+          </div>
+        )}
+
+        {phase === 'idle' && (
+          <div className="flex flex-col gap-2 rounded-xl border border-(--wa-line) bg-(--wa-panel-2) p-3">
+            <div>
+              <p className="text-[12.5px] font-medium text-(--wa-text)">
+                Date interpretation
+              </p>
+              <p className="mt-0.5 text-[11.5px] leading-snug text-(--wa-text-2)">
+                Leave on automatic unless dates look wrong. Overrides apply to
+                both the preview and the import.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <label className="flex min-w-0 flex-1 flex-col gap-1 text-[11px] text-(--wa-text-2)">
+                <span>Date format</span>
+                <select
+                  value={dateFormat}
+                  onChange={(e) => setDateFormat(e.target.value)}
+                  aria-label="Date format override"
+                  className="h-9 min-w-0 rounded-md border border-(--wa-line) bg-(--wa-panel) px-2 text-[12px] text-(--wa-text)"
+                >
+                  <option value="">Automatic</option>
+                  <option value="DD/MM/YYYY">DD/MM/YYYY</option>
+                  <option value="MM/DD/YYYY">MM/DD/YYYY</option>
+                  <option value="YYYY-MM-DD">YYYY-MM-DD</option>
+                </select>
+              </label>
+              <label className="flex min-w-0 flex-1 flex-col gap-1 text-[11px] text-(--wa-text-2)">
+                <span>Timezone (IANA)</span>
+                <input
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                  placeholder="Device time"
+                  aria-label="Timezone override"
+                  className="h-9 min-w-0 rounded-md border border-(--wa-line) bg-(--wa-panel) px-2 text-[12px] text-(--wa-text) placeholder:text-(--wa-text-2)"
+                />
+              </label>
+            </div>
+          </div>
+        )}
+
         {phase === 'choice' && (
           <>
           <RadioGroup
@@ -785,6 +1122,17 @@ export function ImportPanel({
               </label>
             </div>
           </RadioGroup>
+          {mergePreview && choiceTargetId !== '__new__' && (
+            <p
+              role="status"
+              className="rounded-md border border-(--wa-accent)/30 bg-(--wa-accent)/5 p-2.5 text-[12px] leading-snug text-(--wa-text-2)"
+            >
+              Merge preview: <strong>{mergePreview.newCount}</strong> new ·{' '}
+              <strong>{mergePreview.duplicateCount}</strong> duplicates ·{' '}
+              <strong>{mergePreview.conflictCount}</strong> conflicts · overlap{' '}
+              {mergePreview.overlap}.
+            </p>
+          )}
           <div className="flex items-center justify-end gap-2">
             <Button variant="outline" size="sm" className="h-10" onClick={reset}>
               Back
@@ -811,6 +1159,32 @@ export function ImportPanel({
               </Button>
           </div>
           </>
+        )}
+
+        {phase === 'preview' && previewData && advancedPreview && (
+          <div className="rounded-lg border border-(--wa-line) bg-(--wa-panel-2) p-3">
+            <p className="text-[12.5px] font-semibold text-(--wa-text)">
+              Advanced preview
+            </p>
+            <p className="mt-1 text-[12px] leading-snug text-(--wa-text-2)">
+              {advancedPreview.headline} · {advancedPreview.interpretation}
+            </p>
+            <p className="mt-1 text-[11.5px] leading-snug text-(--wa-text-2)">
+              {advancedPreview.firstAt
+                ? `${new Date(advancedPreview.firstAt).toLocaleDateString()} – ${new Date(advancedPreview.lastAt!).toLocaleDateString()}`
+                : 'No dated messages'}{' '}
+              · ~{formatPreviewBytes(advancedPreview.estimatedBytes)} stored
+            </p>
+            {advancedPreview.warnings.length > 0 && (
+              <ul className="mt-2 flex flex-col gap-1" aria-label="Parsing warnings">
+                {advancedPreview.warnings.slice(0, 4).map((w, i) => (
+                  <li key={`${w.code}-${i}`} className="text-[11.5px] leading-snug text-amber-700 dark:text-amber-300">
+                    {w.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         )}
 
         {phase === 'preview' && previewData && (

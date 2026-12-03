@@ -1,0 +1,11 @@
+v1.10.0 — Archive Engine update.
+
+• Import: bulk TXT/ZIP imports, better Android/iOS support, multilingual timestamps, manual date/timezone overrides, attachment matching and clear recovery messages.
+• Preview: see participants, dates, storage estimate, warnings and existing-chat matches before you commit; select by date, sender or media type.
+• Merge: repeated exports now fold in only new messages, with alias-aware dedup, conflict preview, a merge log and per-merge undo.
+• Preserve originals: keep the untouched export with a checksum and parser version, and reparse it later with improved parsers.
+• New Import History Center and Archive Health Center in Settings.
+• Backups are verified before success is reported, with a read-only restore dry run.
+• Exports: selective filters, attachment manifest, safer standalone HTML and RTL-aware print output.
+
+No new permissions, accounts, tracking or network services. Existing chats and settings are preserved.

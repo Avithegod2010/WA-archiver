@@ -329,12 +329,15 @@ export class ServerDataClient implements DataClient {
 
   // ---- discovery / reads ------------------------------------------------------
 
-  async searchAll(query: string): Promise<SearchResult> {
+  async searchAll(query: string, counts = false): Promise<SearchResult> {
     const q = query.trim()
     if (!q) {
       return { query: '', totalChats: 0, totalHits: 0, truncated: false, chats: [] }
     }
-    const data = await json<Partial<SearchResult>>(await get(`/api/search?q=${encodeURIComponent(q)}`))
+    const suffix = counts ? '&counts=1' : ''
+    const data = await json<Partial<SearchResult>>(
+      await get(`/api/search?q=${encodeURIComponent(q)}${suffix}`)
+    )
     return {
       query: data.query ?? q,
       totalChats: data.totalChats ?? 0,

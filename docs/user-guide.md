@@ -42,6 +42,34 @@ chat (individual or group), with or without media.
 Multiple exports at once work fine; each becomes its own chat (or merges into
 an existing one with the same name).
 
+### v1.10 · Archive engine
+
+- **Advanced preview** — before committing, the preview shows participants,
+  first/last message dates, attachment and message counts, a storage estimate,
+  how dates were interpreted, missing attachments, parsing warnings and any
+  existing conversations that look like a match. Filter by date range, sender
+  or media type, then choose *Import as new chat* or *Merge into existing*.
+- **Uncertain dates** — if the export mixes formats or omits the year, pick an
+  explicit date format and timezone in the preview. Ambiguous dates are
+  counted and reported rather than silently guessed.
+- **Monthly re-exports** — merge the new file into the existing conversation.
+  Only genuinely new messages are added; duplicates are skipped, and the
+  merge is recorded. **Settings → Import history & recovery** lists every
+  merge and can undo one by removing only the messages it added (when the
+  exact added messages could be identified).
+- **Renamed contacts** — add `alias = canonical` lines under *Contact aliases*
+  in Settings so repeated exports still deduplicate correctly on device.
+- **Keep original exports** — turn on *Keep original export* in the import
+  dialog. The untouched transcript, its checksum, import date and parser
+  version are stored separately from normalized messages. Unparsed lines are
+  retained; *Reparse* in the History Center re-reads the original with the
+  current parser without modifying it.
+- **Backups** — *Verify backup (no restore)* checks a backup file and shows a
+  read-only restore plan. Downloads are verified before success is reported.
+- **Health** — **Settings → Archive health** shows integrity status, missing
+  media, duplicates, last import, last verified backup and storage. Repairs
+  always require your confirmation and never delete source data silently.
+
 ### No export handy?
 
 Click **Try demo chats** on the welcome screen. Six fully-populated demo

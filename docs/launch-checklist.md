@@ -2,10 +2,43 @@
 
 Store-readiness notes below are from **v1.2.0** (`WhatsApp-Viewer-v1.2.0-release.apk`,
 23.1 MB, versionCode 3); the submission mechanics still apply. For the current
-release, start with the v1.9.2 checks immediately below. Re-run this file after
+release, start with the v1.10.0 checks immediately below. Re-run this file after
 every release.
 
 ---
+
+## v1.12.0 release checks (versionCode 16, prepared 2026-12-03)
+
+- [ ] Version metadata consistent: `package.json`, `src/lib/version.ts`,
+      `android/app/build.gradle` (1.12.0 / 16), `CHANGELOG.md`, website, README,
+      Fastlane `changelogs/16.txt`.
+- [ ] Additive migration `20261203010000_perf_indexes` + on-device schema v2:
+      verify `bunx prisma migrate deploy` on a copy of a real v1.10 database.
+- [ ] Community links correct; Telegram group `https://t.me/avithegod_github`.
+- [ ] Updater verified against a real tagged release (checksum present), with
+      update-check privacy switch off and `WA_OFFLINE=1` (no network).
+- [ ] Diagnostics export contains no message text, filenames or personal data.
+- [ ] Benchmarks reproduced on the release machine; results in
+      `docs/performance-baseline.md` / `docs/performance-after-indexes.md`.
+
+## v1.10.0 release checks (versionCode 15, prepared 2026-12-03)
+
+- [ ] **Version consistency** — `package.json`, `src/lib/version.ts`,
+      `android/app/build.gradle` (versionName 1.10.0 / versionCode 15),
+      `CHANGELOG.md`, the website version string and Fastlane
+      `changelogs/15.txt` all agree.
+- [ ] **Signing identity unchanged** — same keystore/alias as v1.9.2; release
+      builds fail without the keystore; CI rejects debug-signed APKs.
+- [ ] **Backward compatibility** — an existing v1.9.2 archive opens, all user
+      settings and application ID are unchanged, and a monthly re-export of an
+      existing conversation produces zero duplicate messages.
+- [ ] **Archive engine smoke** — advanced preview, selective import,
+      preserved original + reparse, merge undo, Backup verify / dry run, and
+      both new Centers work in device mode and in server mode.
+- [ ] **Regression gates** — `bun run test:all`, `bunx tsc --noEmit`,
+      `bun run lint`, `bun run build:capacitor` all pass.
+- [ ] **Release integrity** — tagged build produces `SHA256SUMS.txt` and SBOM;
+      no publish/tag until the owner approves.
 
 ## v1.9.2 release checks (versionCode 14, released 2026-12-03)
 

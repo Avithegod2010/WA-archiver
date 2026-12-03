@@ -453,7 +453,16 @@ export class LocalEngine {
       )
       await this.flush()
     }
-    // Future migrations: compare SCHEMA_VERSION to `current` here.
+    // v1.12: additive performance indexes. No data is modified or removed.
+    if (current != null && Number(current) < 2) {
+      const { SCHEMA_V2_SQL } = await import('./schema')
+      await driver.exec(SCHEMA_V2_SQL)
+      await driver.run(
+        "UPDATE _meta SET value = ? WHERE key = 'schema_version'",
+        [String(SCHEMA_VERSION)],
+      )
+      await this.flush()
+    }
     await this.flush()
   }
 

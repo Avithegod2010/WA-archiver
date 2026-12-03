@@ -50,6 +50,13 @@ export async function POST(req: NextRequest) {
   try {
     const form = await req.formData()
     const file = form.get('file')
+    // v1.10 — manual overrides for uncertain date interpretation.
+    const rawFormat = form.get('dateFormat')
+    const rawTimezone = form.get('timezone')
+    const parseOptions = {
+      dateFormat: typeof rawFormat === 'string' && rawFormat.trim() ? rawFormat.trim() : undefined,
+      timezone: typeof rawTimezone === 'string' && rawTimezone.trim() ? rawTimezone.trim() : undefined,
+    }
     if (!(file instanceof File)) {
       return NextResponse.json(
         { error: 'No file provided. Attach a .zip or .txt WhatsApp export.' },
@@ -145,7 +152,7 @@ export async function POST(req: NextRequest) {
         )
       }
       const chatText: string = await txtEntry.async('string')
-      const parsed = parseWhatsAppText(chatText)
+      const parsed = parseWhatsAppText(chatText, parseOptions)
       if (parsed.messages.length === 0) {
         return NextResponse.json(
           {
@@ -257,7 +264,7 @@ export async function POST(req: NextRequest) {
     }
     const chatText = buf.toString('utf8')
     const title = guessTitleFromFilename(name)
-    const parsed = parseWhatsAppText(chatText)
+    const parsed = parseWhatsAppText(chatText, parseOptions)
     if (parsed.messages.length === 0) {
       return NextResponse.json(
         {

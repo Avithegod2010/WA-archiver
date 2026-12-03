@@ -1,0 +1,8 @@
+v1.12.0 — Performance & community update.
+
+• Measured performance: reproducible 1k–250k message benchmarks, additive database indexes for participant/starred/type queries, and progressive global search with exact counts fetched after results appear.
+• New Community & Support screen: Telegram community, report a bug, suggest a feature, source code, release notes and sharing.
+• In-app updater: check for releases, read notes, download an APK with progress, verify the published SHA-256 checksum, then install with your confirmation. Never installs automatically and respects the update-check privacy switch.
+• Additive schema migration only — all existing chats, media, settings and archives are preserved.
+
+No new permissions, accounts, tracking or network services beyond the optional, switchable update check.

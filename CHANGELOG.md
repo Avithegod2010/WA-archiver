@@ -3,6 +3,119 @@
 All notable changes to WA Archiver are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.12.0] — 2026-12-03
+
+Measured performance work and community/update surfaces. No data migration,
+feature removal or dependency change.
+
+### Added
+- **Reproducible benchmarks** (`bun scripts/benchmark.ts`) with synthetic
+  1k / 10k / 50k / 100k / 250k-message archives containing text, emoji, RTL
+  text, group senders, photos, documents and voice-note metadata. Baseline and
+  post-index results are published in `docs/performance-baseline.md` and
+  `docs/performance-after-indexes.md`.
+- **Community & Support screen** in Settings and the command palette: Telegram
+  community (`https://t.me/avithegod_github`), bug reports, feature requests,
+  maintainer contact, source, other projects, release notes and sharing.
+- **In-app updater**: manual check for the latest GitHub release, release
+  notes, cancellable APK download with byte progress, and SHA-256 verification
+  against `SHA256SUMS.txt` before the file is offered. Installation always
+  requires user confirmation; the existing Privacy & Security update switch
+  and strict offline mode are respected.
+- **Additive database indexes** (server Prisma migration and on-device schema
+  v2) for sender+time, starred+chat and type+time queries. Existing data is
+  untouched.
+
+### Changed
+- Global search returns hits first and fetches exact per-chat counts in a
+  separate opt-in request (`?counts=1`), so a no-match query no longer runs two
+  full scans before the UI can respond. Out-of-order results are still ignored
+  by the sequence guard.
+- Version metadata bumped to 1.12.0 / versionCode 16.
+
+### Measured results (250k messages, medians of 5 warm runs)
+- Participant filter: **171 ms → 0.24 ms**.
+- Starred filter: **31 ms → 0.11 ms**.
+- Stats aggregation: **39 ms → 18 ms**.
+- Open chat (first 200 messages): ~0.7 ms before, ~1.0 ms after (the existing
+  `chatId, idx` index already covered this).
+- Full-scan search with no matches: **140 ms → 127 ms** (within run-to-run
+  variation) — **not meaningfully improved**; FTS/substring indexing remains a
+  separate project.
+- Cold start, warm start, UI responsiveness and low-memory behavior need a real
+  device and are in the manual checklist, not claimed here.
+
+## [1.10.0] — 2026-12-03
+
+A substantial archive-engine update: importing, merging, preserving original
+exports and verifying the archive are now first-class, inspectable operations.
+
+### Added
+- **Rebuilt import pipeline** — bulk import of multiple TXT/ZIP exports,
+  Android/iOS compatibility, multilingual timestamps (Unicode digits, RTL
+  marks, localized AM/PM words and English month names), 12/24-hour clocks,
+  missing years, ambiguous dates, manual date-format and timezone overrides,
+  multiline messages and localized system notices. Unparsed lines are retained
+  and reported (bounded to keep large exports usable), never silently dropped.
+- **Advanced import preview** — chat name, participants, message and
+  attachment counts, first/last dates, storage estimate, detected date
+  interpretation, missing attachments, parsing warnings and existing-chat
+  matches, with selective import by date, sender and media type plus
+  new-chat or merge targets.
+- **Intelligent incremental merging** — versioned message fingerprints that
+  are stable across export formats and explicit timezone overrides, with
+  device-side contact aliases that keep dedup correct across renames. Repeated
+  exports are recognized, overlapping ranges detected, attachment hashes
+  reported for exact duplicates, and merge conflicts previewed in the
+  server-mode choice step. A persisted merge log supports per-merge undo.
+  Fixed a bug where duplicates inside one batch were inserted twice on the
+  server.
+- **Original-export preservation** — optional, unmodified transcript storage
+  with SHA-256 checksum, import date, parser version and original filename;
+  normalized message data remains separate; unparsed source lines are kept and
+  reparsing with newer parsers is available without overwriting the original.
+- **Import History Center** — timeline of imports, merges, preserved originals
+  and backup verifications with added/duplicate counts, merge results,
+  warnings, missing media, checksums, undo and reparse actions.
+- **Backup verification and dry-run restore** — structural verification of
+  JSON backups (v1/v2/v3) with checksum, issue and warning reporting, a pure
+  restore plan preview, selective backup filtering, and verification (including
+  an AES-GCM round-trip for encrypted files) recorded before a backup is
+  reported as successful.
+- **Archive Health Center** — integrity status, missing media, duplicates,
+  parse warnings, last import, last verified backup, storage usage and
+  confirmed-only repair descriptors.
+- **Export hardening** — selective TXT export filters (`?from`, `?to`,
+  `?sender`, `?starred`, `?media`), a portable attachment manifest
+  (`?format=manifest`), Unicode-safe filenames, `dir="auto"` and a restrictive
+  CSP in standalone HTML, and a sandboxed print iframe.
+- **Automated archive regression suite** — synthetic Android/iOS, multilingual,
+  malformed, overlapping and unicode fixtures with parser, fingerprint, merge,
+  backup, health and export tests (`bun run test:archive`).
+
+### Changed
+- Version metadata bumped to 1.10.0 / versionCode 15; application ID, signing
+  identity, user settings, database schema and previously imported archives
+  are unchanged. No new dependency, account or network service was added.
+
+### Known limitations
+- History, preserved originals and contact aliases live in browser localStorage
+  on this device. They are not part of the JSON backup envelope and are cleared
+  when site data is cleared; the original archive files on your disk are never
+  modified.
+- Merge undo is only offered when the exact added message ids could be captured;
+  a failed snapshot read, a very large chat, or a batch import disables Undo
+  rather than risking a destructive rollback.
+- The conflict/overlap panel is shown in the server-mode merge step; device-mode
+  preview keeps the existing conservative estimate. Contact aliases apply to
+  device-mode merging; server-mode merging uses the versioned key without an
+  alias map.
+- Selective export filters and the attachment manifest apply to the TXT and
+  manifest export endpoints; HTML/PDF/ZIP exports remain unfiltered.
+- Very large imports still have a per-file transaction boundary: cancelling can
+  leave messages already saved (the existing behavior), and a multi-file batch
+  is not atomic.
+
 ## [1.9.2] — 2026-12-03
 
 ### Security

@@ -153,3 +153,30 @@ export async function fetchApkDownloadUrl(): Promise<ApkDownload | null> {
     return null
   }
 }
+
+/**
+ * Fetch the checksums published with a tagged release, if present.
+ * Format: `<sha256>  <filename>` per line (the artifact scanner's format).
+ * Returns an empty map on every failure — verification then refuses to claim
+ * success rather than guessing.
+ */
+export async function fetchReleaseChecksums(tag: string): Promise<Record<string, string>> {
+  if (typeof window === 'undefined' || !isNetworkFeatureAllowed('updateChecks')) return {}
+  try {
+    const safeTag = encodeURIComponent(tag)
+    const url = `https://github.com/Avithegod2010/WA-archiver/releases/download/${safeTag}/SHA256SUMS.txt`
+    const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(15000) })
+    if (!res.ok) return {}
+    const text = await res.text()
+    const out: Record<string, string> = {}
+    for (const line of text.split(/\r?\n/)) {
+      const m = /^([0-9a-f]{64})\s+\*?(.+)$/i.exec(line.trim())
+      if (!m) continue
+      const name = m[2].replace(/^\*\//, '').trim().split(/[\\/]/).pop() ?? ''
+      if (name) out[name.toLowerCase()] = m[1].toLowerCase()
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
