@@ -9,13 +9,14 @@ import {
   buildReplyPrompt,
   buildSummarizePrompt,
   buildTextPrompt,
-  callGemini,
+  callAi,
   messageText,
   sanitizeContextLines,
   sanitizePersona,
   transcriptLine,
   type AiMode,
 } from '@/lib/ai-prompts'
+import { AI_HEADERS, normalizeProviderId } from '@/lib/ai-providers'
 
 export const runtime = 'nodejs'
 export const maxDuration = 60
@@ -36,8 +37,10 @@ const ASK_CONTEXT_MESSAGES = 120
  *   { mode: 'summarize', chatId: string }
  *   { mode: 'ask', chatId: string, question: string,
  *     history?: Array<{ q: string, a: string }> } → { ok, mode, answer }
- * Optional header: x-gemini-key — when present, the request runs through the
- * caller's own Google Gemini key; otherwise the built-in provider is used.
+ * Optional headers: x-ai-provider (allow-listed, default gemini) plus
+ * x-ai-key (or legacy x-gemini-key) — when a key is present, the request runs
+ * directly against the caller's own key at that provider; otherwise the
+ * built-in provider is used. Keys are never stored server-side.
  * Device transport: { context } lines replace the DB lookup (and require
  * { persona } for 'reply'). Returns { ok, mode, result } ('ask' returns
  * { ok, mode, answer }).
@@ -242,12 +245,20 @@ export async function POST(req: NextRequest) {
   }
 
   const { systemPrompt, userText } = built
-  const geminiKey = (req.headers.get('x-gemini-key') ?? '').trim()
+
+  // Provider id is validated against the registry allow-list (with an alias
+  // fallback); an unknown value is treated as Gemini. The key is read from
+  // the preferred header, falling back to the legacy Gemini header. Neither
+  // the key nor any custom base URL/model is accepted from a client header.
+  const provider = normalizeProviderId(req.headers.get(AI_HEADERS.provider))
+  const key =
+    (req.headers.get(AI_HEADERS.key) ?? '').trim() ||
+    (req.headers.get(AI_HEADERS.legacyKey) ?? '').trim()
 
   try {
     const result = await Promise.race([
-      geminiKey
-        ? callGemini(geminiKey, systemPrompt, userText)
+      key
+        ? callAi({ provider, key }, systemPrompt, userText)
         : runBuiltIn(systemPrompt, userText),
       new Promise<never>((_, reject) =>
         setTimeout(

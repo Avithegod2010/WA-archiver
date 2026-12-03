@@ -155,7 +155,17 @@ export async function decryptFromSyncFile(
   const salt = fromB64(env.salt)
   const iv = fromB64(env.iv)
   const ct = fromB64(env.ct)
-  const key = await deriveKey(passphrase, salt, env.iter || PBKDF2_ITERATIONS)
+  // v1.14 — envelope metadata (including iter) is outside AES-GCM's auth
+  // tag. Reject downgraded/unknown KDF parameters instead of honouring them.
+  const iter = Number(env.iter)
+  if (
+    !Number.isInteger(iter) ||
+    iter < PBKDF2_ITERATIONS ||
+    iter > 10_000_000
+  ) {
+    throw new Error('Unsupported KDF parameters — the file may have been modified')
+  }
+  const key = await deriveKey(passphrase, salt, iter)
   let plain: ArrayBuffer
   try {
     plain = await subtle().decrypt(

@@ -65,6 +65,7 @@ import { displayMediaSrc } from './media-src'
 import { formatChatTime } from './display'
 import { colorForName, initialsForName, type ChatMessage } from './types'
 import { cn } from '@/lib/utils'
+import { haptic } from '@/lib/haptics'
 
 function formatTime(iso: string): string {
   return formatChatTime(iso)
@@ -321,7 +322,7 @@ function useLongPress(
         setPressing(true)
         timer.current = window.setTimeout(() => {
           timer.current = null
-          navigator.vibrate?.(15)
+          haptic.tap()
           onFire(startXY.current ?? { x: e.clientX, y: e.clientY })
         }, 450)
       },
@@ -538,7 +539,7 @@ function useSwipeToReply(
         if (wasEngaged) {
           settle()
           if (hit) {
-            navigator.vibrate?.(12)
+            haptic.tap()
             onReply(msg)
           }
         } else {

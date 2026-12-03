@@ -104,6 +104,22 @@ feature before touching your own data.
 | Find duplicate files | Media intelligence → Duplicates; exact content hashes only, no automatic deletion |
 | Organize attachments | Media intelligence → Collections/Tags; favorites also come from message stars |
 
+### v1.14 · Vaults, keys and redaction
+
+- **Vaults** — Settings → Security & vault status → **Manage vaults**. Create
+  named partitions such as Family or Work and switch between them. Vaults only
+  organize your archive; they do **not** encrypt it and are not a security
+  boundary.
+- **AI providers** — Settings → AI: choose Gemini, OpenAI, Anthropic or
+  OpenRouter and paste that provider's key. Keys stay in this browser and are
+  sent directly to the provider when you press an AI action.
+- **Support** — the people icon in the top bar opens **Community & Support**
+  with the Telegram group, bug reports, feature requests and source links.
+- **Redaction** — Settings → **Redact export** to preview and download a
+  sanitized copy. Originals are never changed; review the preview carefully.
+- **Updater** — Settings → About → **Check for updates**, or the one-time
+  update toast. Downloads are verified with the published SHA-256 checksum.
+
 ## 5 · Move to a new device (data portability)
 
 Two files give you a complete migration:

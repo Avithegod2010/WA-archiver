@@ -1,0 +1,11 @@
+v1.14.0 — Privacy & vault update.
+
+• Private vaults: name and switch between logical archive partitions. Vaults are NOT encryption and NOT a security boundary.
+• AI keys for Gemini, OpenAI, Anthropic or OpenRouter — stored only on your device and sent directly to your chosen provider.
+• Export redaction: preview and download sanitized copies without changing originals.
+• Centred app icon, status-bar spacing fix and optional haptics.
+• In-app updater fixes: repeatable checks and verified SHA-256 downloads; insecure contexts explained.
+• Community & Support is now one tap from the top bar: https://t.me/avithegod_github
+• Security fixes: reject downgraded KDF parameters, stop production query logging, correct outdated pairing/SQLCipher wording.
+
+No new permissions, paid services or tracking. No production signing key or application ID change.

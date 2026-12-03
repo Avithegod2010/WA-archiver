@@ -134,10 +134,16 @@ export async function decryptBackupText(
   if (j[ENVELOPE_FLAG] !== true || !j.salt || !j.iv || !j.ct) {
     throw new Error('Not an encrypted backup')
   }
-  const iterations =
-    typeof j.iterations === 'number' && j.iterations >= 10_000
-      ? j.iterations
-      : ITERATIONS
+  // v1.14 — reject downgraded/unknown KDF parameters (they are not covered
+  // by the AES-GCM authentication tag). All files we produce use ITERATIONS.
+  const iterations = Number(j.iterations)
+  if (
+    !Number.isInteger(iterations) ||
+    iterations < ITERATIONS ||
+    iterations > 10_000_000
+  ) {
+    throw new Error('Unsupported KDF parameters — the file may have been modified')
+  }
   const key = await deriveKey(passphrase, b64ToBuf(j.salt), iterations)
   const pt = await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: b64ToBuf(j.iv) as BufferSource },

@@ -1371,8 +1371,9 @@ export function CloudSyncCard({
           </Button>
         </div>
         <p className="text-[10.5px] leading-snug text-(--wa-text-2)">
-          Show a QR / copy a pairing code — the other device adopts this
-          provider config + passphrase and pulls the same encrypted bundle.
+          Creates an encrypted `.wasync` file with a SHA-256 fingerprint to
+          verify out of band. No QR, pairing code, cloud credentials or
+          passphrase is embedded in the file.
         </p>
       </div>
 

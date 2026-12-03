@@ -15,6 +15,15 @@ const config: CapacitorConfig = {
   appId: 'io.github.avithegod2010.waarchiver',
   appName: 'WA Archiver',
   webDir: 'capacitor-web',
+  plugins: {
+    // v1.14 — keep edge-to-edge, but expose the status-bar inset to CSS and
+    // use light icons on the dark app bar so system glyphs never overlap.
+    SystemBars: {
+      insetsHandling: 'css',
+      initialViewportFitValueHint: 'cover',
+      style: 'DARK',
+    },
+  },
 }
 
 export default config

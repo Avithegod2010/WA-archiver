@@ -7,6 +7,22 @@ every release.
 
 ---
 
+## v1.14.0 release checks (versionCode 18, prepared 2026-12-03)
+
+- [ ] Version metadata consistent (1.14.0 / 18) across package.json,
+      `src/lib/version.ts`, gradle, CHANGELOG, website, README, Fastlane `18.txt`.
+- [ ] Vault UI states clearly that vaults are logical partitions, not
+      encryption or a security boundary.
+- [ ] No biometric/SQLCipher/production-ready encryption claims in copy.
+- [ ] KDF downgrade tests pass; production Prisma query logging disabled.
+- [ ] Updater verified against a real release with `SHA256SUMS.txt`; repeat
+      check works; insecure-context message shown on plain HTTP.
+- [ ] Telegram link verified: `https://t.me/avithegod_github`.
+- [ ] Launcher icon centred on Android 8/10/13 and PWA; status-bar icons do not
+      overlap the app bar.
+- [ ] Full regression gate: `bun run test:all` (271 tests), tsc, lint, static
+      and standalone builds, Android debug build.
+
 ## v1.13.0 release checks (versionCode 17, prepared 2026-12-03)
 
 - [ ] Version metadata consistent (1.13.0 / 17) in package.json, version.ts,

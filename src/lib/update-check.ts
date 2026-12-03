@@ -30,6 +30,12 @@ export interface UpdateInfo {
   notes: string
 }
 
+/** Options for an explicit check (e.g. the updater dialog's "Check again"). */
+export interface CheckUpdateOptions {
+  /** Re-detect a release even if the one-time toast already marked it seen. */
+  ignoreSeen?: boolean
+}
+
 function parseSemver(v: string): [number, number, number] {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v.trim())
   if (!m) return [0, 0, 0]
@@ -63,9 +69,13 @@ function read(key: string): string | null {
 
 /**
  * Query the latest published (non-prerelease) GitHub release. Returns null
- * when: throttled, offline, rate-limited, same version, or already seen.
+ * when: throttled, offline, rate-limited, same version, or already seen —
+ * unless `ignoreSeen` is set (explicit re-checks still see a seen release).
  */
-export async function checkForUpdate(force = false): Promise<UpdateInfo | null> {
+export async function checkForUpdate(
+  force = false,
+  { ignoreSeen = false }: CheckUpdateOptions = {}
+): Promise<UpdateInfo | null> {
   if (typeof window === 'undefined') return null
   // Privacy Center: a disabled update check must not touch the network at all.
   if (!isNetworkFeatureAllowed('updateChecks')) return null
@@ -76,37 +86,43 @@ export async function checkForUpdate(force = false): Promise<UpdateInfo | null> 
   store(LAST_CHECK_KEY, String(Date.now()))
   if (!navigator.onLine) return null
 
-  const res = await fetch(REPO_API, {
-    headers: { Accept: 'application/vnd.github+json' },
-    cache: 'no-store',
-  })
-  if (!res.ok) return null
-  const rel = (await res.json()) as {
-    tag_name?: string
-    html_url?: string
-    body?: string
-    draft?: boolean
-    prerelease?: boolean
-  }
-  const tag = rel.tag_name ?? ''
-  if (!tag || rel.draft || rel.prerelease) return null
-  if (!isNewerVersion(tag, APP_VERSION)) return null
-  if (read(SEEN_TAG_KEY) === tag) return null
+  try {
+    const res = await fetch(REPO_API, {
+      headers: { Accept: 'application/vnd.github+json' },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15000),
+    })
+    if (!res.ok) return null
+    const rel = (await res.json()) as {
+      tag_name?: string
+      html_url?: string
+      body?: string
+      draft?: boolean
+      prerelease?: boolean
+    }
+    const tag = rel.tag_name ?? ''
+    if (!tag || rel.draft || rel.prerelease) return null
+    if (!isNewerVersion(tag, APP_VERSION)) return null
+    if (!ignoreSeen && read(SEEN_TAG_KEY) === tag) return null
 
-  return {
-    tag,
-    version: tag.replace(/^v/, ''),
-    url: rel.html_url ?? RELEASES_URL,
-    // First content line of the release notes as a teaser — skip markdown
-    // headers (### Added) and link definitions, strip bullet markers,
-    // truncate to be toast-safe.
-    notes:
-      (rel.body ?? '')
-        .split('\n')
-        .filter((l) => !/^\s*#/.test(l) && !/^\s*\[[^\]]+\]:/.test(l))
-        .map((l) => l.replace(/^\s*[-*]\s*/, '').trim())
-        .find((l) => l.length > 0)
-        ?.slice(0, 120) ?? '',
+    return {
+      tag,
+      version: tag.replace(/^v/, ''),
+      url: rel.html_url ?? RELEASES_URL,
+      // First content line of the release notes as a teaser — skip markdown
+      // headers (### Added) and link definitions, strip bullet markers,
+      // truncate to be toast-safe.
+      notes:
+        (rel.body ?? '')
+          .split('\n')
+          .filter((l) => !/^\s*#/.test(l) && !/^\s*\[[^\]]+\]:/.test(l))
+          .map((l) => l.replace(/^\s*[-*]\s*/, '').trim())
+          .find((l) => l.length > 0)
+          ?.slice(0, 120) ?? '',
+    }
+  } catch {
+    /* offline / timeout / rate-limited / malformed payload — silent */
+    return null
   }
 }
 

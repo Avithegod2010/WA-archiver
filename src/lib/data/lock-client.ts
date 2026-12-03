@@ -207,7 +207,8 @@ export async function lockDisable(
 /**
  * Remove the lock without knowing the current PIN — with owner-only limits.
  *
- * Device transport: purely local (this browser's own SQLCipher data), so
+ * Device transport: purely local (this browser's own SQLite/WASM data — not
+ * SQLCipher and not encrypted at rest), so
  * the PIN-less reset stays as-is — the owner resetting their own device.
  *
  * Server transport: the API now gates the PIN-less reset behind local

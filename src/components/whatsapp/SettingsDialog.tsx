@@ -42,7 +42,13 @@ import {
   Upload,
   Users,
 } from 'lucide-react'
-import { aiHeaders, getGeminiKey, setGeminiKey } from '@/lib/ai-client'
+import {
+  aiHeaders,
+  getAiConfig,
+  setAiKey as setAiKeyForProvider,
+  setAiProvider,
+} from '@/lib/ai-client'
+import { AI_PROVIDERS, PROVIDER_IDS, type AiProviderId } from '@/lib/ai-providers'
 import { autoPushIfEnabled } from '@/lib/cloud-sync'
 import { runDeviceAi } from '@/lib/device-ai'
 import { isOnline, offlineAiMessage } from '@/lib/online'
@@ -71,6 +77,7 @@ import {
 } from '@/lib/whisper-asr'
 import { GettingStartedDialog, openGettingStarted } from './GettingStartedDialog'
 import { StorageDialog } from './StorageDialog'
+import { SecurityStatusCard } from './SecurityStatusCard'
 import { SnapshotsCard } from './SnapshotsCard'
 import { PrivacyCenter } from './PrivacyCenter'
 import { SyncVaultCard } from './SyncVaultCard'
@@ -251,6 +258,8 @@ export function SettingsDialog({
   onOpenUpdate,
   onOpenDiagnostics,
   onOpenMediaIntelligence,
+  onOpenVaults,
+  onOpenRedaction,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -262,6 +271,8 @@ export function SettingsDialog({
   onOpenUpdate?: () => void
   onOpenDiagnostics?: () => void
   onOpenMediaIntelligence?: () => void
+  onOpenVaults?: () => void
+  onOpenRedaction?: () => void
 }) {
   // Active transport (Phase 2) — server REST vs on-device engine
   const { mode, data, modeResolved } = useData()
@@ -308,6 +319,7 @@ export function SettingsDialog({
 
   // AI features — Gemini key + preferences (read in an effect; hydration-safe)
   const [aiKey, setAiKey] = useState('')
+  const [aiProvider, setAiProviderState] = useState<AiProviderId>('gemini')
   const [aiReady, setAiReady] = useState(false)
   const [showAiKey, setShowAiKey] = useState(false)
   const [testingKey, setTestingKey] = useState(false)
@@ -461,7 +473,9 @@ export function SettingsDialog({
   }, [open])
 
   useEffect(() => {
-    setAiKey(getGeminiKey())
+    const config = getAiConfig()
+    setAiProviderState(config.provider)
+    setAiKey(config.key)
     setNative(isNativeApp())
     setAsrReady(asrModelReady())
     try {
@@ -484,18 +498,29 @@ export function SettingsDialog({
     if (open) setAsrReady(asrModelReady())
   }, [open])
 
+  const handleAiProviderChange = (id: AiProviderId) => {
+    setAiProviderState(id)
+    setAiProvider(id)
+    const config = getAiConfig()
+    setAiKey(config.key)
+  }
+
   const handleAiKeyChange = (value: string) => {
     setAiKey(value)
-    setGeminiKey(value) // trim + persist ('' clears)
+    setAiKeyForProvider(aiProvider, value) // trim + persist per provider ('' clears)
+  }
+
+  const handleAiKeySaved = () => {
+    setAiKeyForProvider(aiProvider, aiKey)
   }
 
   const testAiKey = async () => {
     const key = aiKey.trim()
     if (!key) {
-      toast.error('Paste your Gemini API key first')
+      toast.error(`Paste your ${AI_PROVIDERS[aiProvider].label} API key first`)
       return
     }
-    setGeminiKey(key)
+    handleAiKeySaved()
     setTestingKey(true)
     try {
       // Device transport (Phase 3): there is no /api/ai in the standalone
@@ -514,11 +539,11 @@ export function SettingsDialog({
           | { ok?: boolean; error?: string }
           | null
         if (!res.ok || !data?.ok) {
-          throw new Error(data?.error ?? 'Gemini test failed — try again')
+          throw new Error(data?.error ?? `${AI_PROVIDERS[aiProvider].label} test failed — try again`)
         }
       }
       toast.success(
-        'Gemini key works — Translate, Explain & Reply will use it'
+        `${AI_PROVIDERS[aiProvider].label} key works — Translate, Explain & Reply will use it`
       )
     } catch (err) {
       toast.error(
@@ -1005,20 +1030,35 @@ export function SettingsDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {/* a) AI features (Gemini key + preferences) */}
+        {/* a) AI features (provider keys + preferences) */}
         <section aria-label={t('settings.section.ai')} className="flex flex-col gap-2">
           <h3 className="flex items-center gap-1.5 text-[13px] font-semibold text-(--wa-text)">
             <Sparkles className="h-3.5 w-3.5 text-(--wa-accent)" aria-hidden />
             {t('settings.section.ai')}
           </h3>
           <div className="flex flex-col gap-1.5">
+            <label className="flex flex-col gap-1 text-[11.5px] text-(--wa-text-2)">
+              <span>AI provider</span>
+              <select
+                value={aiProvider}
+                onChange={(e) => handleAiProviderChange(e.target.value as AiProviderId)}
+                aria-label="AI provider"
+                className="h-9 rounded-md border border-black/10 bg-white/60 px-2 text-[12.5px] text-(--wa-text) dark:border-white/10 dark:bg-white/5"
+              >
+                {PROVIDER_IDS.map((id) => (
+                  <option key={id} value={id}>
+                    {AI_PROVIDERS[id].label}
+                  </option>
+                ))}
+              </select>
+            </label>
             <div className="relative">
               <Input
                 type={showAiKey ? 'text' : 'password'}
                 value={aiKey}
                 onChange={(e) => handleAiKeyChange(e.target.value)}
-                placeholder="Paste your Gemini API key"
-                aria-label="Gemini API key"
+                placeholder={`Paste your ${AI_PROVIDERS[aiProvider].label} API key`}
+                aria-label={`${AI_PROVIDERS[aiProvider].label} API key`}
                 autoComplete="off"
                 spellCheck={false}
                 className="pr-10"
@@ -1174,12 +1214,12 @@ export function SettingsDialog({
           </div>
 
           <a
-            href="https://aistudio.google.com/apikey"
+            href={AI_PROVIDERS[aiProvider].keyHelpUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex h-8 w-fit items-center gap-1.5 rounded-md px-1 text-[12.5px] font-medium text-(--wa-accent-strong) transition-colors hover:text-(--wa-accent) hover:underline dark:text-(--wa-accent)"
           >
-            Get a free Gemini key →
+            Get a {AI_PROVIDERS[aiProvider].label} key →
             <ExternalLink className="h-3.5 w-3.5" aria-hidden />
           </a>
         </section>
@@ -1622,6 +1662,14 @@ export function SettingsDialog({
             lock status, storage explanation and confirmed deletion. */}
         <div className="h-px bg-black/10 dark:bg-white/10" />
         <PrivacyCenter onRefreshChats={onRefreshChats} />
+
+        {/* v1.14 — honest local security/vault status */}
+        {onOpenVaults && onOpenRedaction && (
+          <SecurityStatusCard
+            onOpenVaults={onOpenVaults}
+            onOpenRedaction={onOpenRedaction}
+          />
+        )}
 
         {/* Idea #14 — rolling on-device snapshots */}
         <SnapshotsCard />

@@ -2,7 +2,7 @@
 
 import './app-extras.css'
 import { assetUrl } from '@/lib/asset-base'
-import { checkForUpdate, fetchApkDownloadUrl, markUpdateSeen } from '@/lib/update-check'
+import { checkForUpdate, markUpdateSeen } from '@/lib/update-check'
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useTheme } from 'next-themes'
@@ -17,6 +17,8 @@ import {
   Clock3,
   Compass,
   Download,
+  EyeOff,
+  FolderLock,
   HelpCircle,
   History,
   Images,
@@ -109,7 +111,10 @@ import { CommunitySupportDialog } from './CommunitySupportDialog'
 import { UpdateDialog } from './UpdateDialog'
 import { DiagnosticsDialog } from './DiagnosticsDialog'
 import { MediaIntelligenceDialog } from './MediaIntelligenceDialog'
+import { VaultDialog } from './VaultDialog'
+import { RedactionDialog } from './RedactionDialog'
 import { recordImport } from '@/lib/archive/records'
+import { haptic } from '@/lib/haptics'
 import { APP_VERSION } from '@/lib/version'
 import { PwaInstallBanner } from './PwaInstallBanner'
 import { NotifToasts } from './NotifToasts'
@@ -210,6 +215,8 @@ function WhatsAppAppInner() {
   const [updateOpen, setUpdateOpen] = useState(false)
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
   const [mediaIntelOpen, setMediaIntelOpen] = useState(false)
+  const [vaultOpen, setVaultOpen] = useState(false)
+  const [redactionOpen, setRedactionOpen] = useState(false)
   const [isOffline, setIsOffline] = useState(false)
   const [textSizeOpen, setTextSizeOpen] = useState(false)
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false)
@@ -641,34 +648,12 @@ function WhatsAppAppInner() {
     [t]
   )
 
+  // v1.14 — always route downloads through the verified in-app updater.
+  // Never hand the APK URL straight to the browser without checksum verification.
   const startApkDownload = useCallback(async () => {
-    toast.loading(updateStr('update.downloadStarting', 'Starting download…'), {
-      id: 'update-apk-download',
-      duration: 20000,
-    })
-    const apk = await fetchApkDownloadUrl()
-    if (!apk) {
-      // Offline / rate-limited / no universal asset — one quiet error toast.
-      toast.error(
-        updateStr('update.downloadFailed', "Couldn't reach the release — try again later."),
-        { id: 'update-apk-download' }
-      )
-      return
-    }
-    try {
-      const a = document.createElement('a')
-      a.href = apk.url
-      a.download = 'wa-archiver-universal.apk'
-      a.rel = 'noopener'
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-    } catch {
-      window.open(apk.url, '_blank', 'noopener')
-    }
-    // Download handed to the browser — stop the "starting…" toast quietly.
     toast.dismiss('update-apk-download')
-  }, [updateStr])
+    setUpdateOpen(true)
+  }, [])
 
   useEffect(() => {
     if (!mounted) return
@@ -966,6 +951,7 @@ function WhatsAppAppInner() {
                   }
                 })()
           ok++
+          haptic.tap()
           totalMessages += result.messages ?? 0
           totalMedia += result.mediaFiles ?? 0
           if (result.chatId) lastChatId = result.chatId
@@ -1050,6 +1036,8 @@ function WhatsAppAppInner() {
         }
         if (failed > 0)
           parts.push(t('shell.import.batchFailed', { count: failed }))
+        if (failed > 0) haptic.warning()
+        else haptic.success()
         toast[failed > 0 && ok === 0 ? 'error' : ok > 0 ? 'success' : 'error'](
           parts.join(' — '),
           { id: batchToastId }
@@ -1314,6 +1302,20 @@ function WhatsAppAppInner() {
         run: () => setUpdateOpen(true),
       },
       {
+        id: 'vaults',
+        label: 'Private vaults',
+        icon: <FolderLock />,
+        keywords: 'vault private partition profile family work',
+        run: () => setVaultOpen(true),
+      },
+      {
+        id: 'redaction',
+        label: 'Redact export',
+        icon: <EyeOff />,
+        keywords: 'redact sanitize privacy export names phone email',
+        run: () => setRedactionOpen(true),
+      },
+      {
         id: 'media-intelligence',
         label: 'Media intelligence',
         icon: <Sparkles />,
@@ -1422,13 +1424,13 @@ function WhatsAppAppInner() {
       {/* #21 — skip link: first tab stop jumps straight to the conversation */}
       <a
         href="#wa-main"
-        className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-lg focus:bg-(--wa-accent) focus:px-3 focus:py-2 focus:text-[13px] focus:font-semibold focus:text-white focus:shadow-lg"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-[calc(var(--wa-safe-top)+0.5rem)] focus:z-50 focus:rounded-lg focus:bg-(--wa-accent) focus:px-3 focus:py-2 focus:text-[13px] focus:font-semibold focus:text-white focus:shadow-lg"
       >
         {t('shell.skipToChat')}
       </a>
       {/* Top app bar */}
-      <div className="flex items-center justify-between bg-(--wa-appbar) px-4 py-2">
-        <div className="anim-fade-up flex min-w-0 items-center gap-2.5">
+      <div className="wa-safe-top flex items-center justify-between bg-(--wa-appbar) px-4 pb-2">
+        <div className="anim-fade-up hidden min-w-0 items-center gap-2.5 sm:flex">
           <span data-app-logo className="shrink-0">
             <WhatsAppLogo size={30} className="text-white" />
           </span>
@@ -1831,7 +1833,17 @@ function WhatsAppAppInner() {
           <Button
             variant="ghost"
             size="icon"
-            className="wa-iconbtn h-9 w-9 text-white hover:bg-white/10"
+            className="wa-iconbtn h-10 w-10 text-white hover:bg-white/10 md:h-9 md:w-9"
+            onClick={() => setCommunityOpen(true)}
+            aria-label="Community and support"
+            title="Community &amp; support (Telegram, feedback, source)"
+          >
+            <Users className="h-5 w-5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="wa-iconbtn h-10 w-10 text-white hover:bg-white/10 md:h-9 md:w-9"
             onClick={() => setSettingsOpen(true)}
             aria-label={t('settings.title')}
             title={t('shell.aria.settingsTip')}
@@ -2051,6 +2063,8 @@ function WhatsAppAppInner() {
         onOpenUpdate={() => setUpdateOpen(true)}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
         onOpenMediaIntelligence={() => setMediaIntelOpen(true)}
+        onOpenVaults={() => setVaultOpen(true)}
+        onOpenRedaction={() => setRedactionOpen(true)}
       />
 
       {/* Keyboard shortcuts list (#7) */}
@@ -2074,6 +2088,8 @@ function WhatsAppAppInner() {
         onOpenChange={setMediaIntelOpen}
         onOpenMessage={openFromSearch}
       />
+      <VaultDialog open={vaultOpen} onOpenChange={setVaultOpen} />
+      <RedactionDialog open={redactionOpen} onOpenChange={setRedactionOpen} />
 
       {/* Notification-style incoming-message toasts (playful simulator) */}
       <NotifToasts chats={chats} onOpenChat={openChat} />
