@@ -108,6 +108,7 @@ import { ArchiveHealthDialog } from './ArchiveHealthDialog'
 import { CommunitySupportDialog } from './CommunitySupportDialog'
 import { UpdateDialog } from './UpdateDialog'
 import { DiagnosticsDialog } from './DiagnosticsDialog'
+import { MediaIntelligenceDialog } from './MediaIntelligenceDialog'
 import { recordImport } from '@/lib/archive/records'
 import { APP_VERSION } from '@/lib/version'
 import { PwaInstallBanner } from './PwaInstallBanner'
@@ -208,6 +209,7 @@ function WhatsAppAppInner() {
   const [communityOpen, setCommunityOpen] = useState(false)
   const [updateOpen, setUpdateOpen] = useState(false)
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
+  const [mediaIntelOpen, setMediaIntelOpen] = useState(false)
   const [isOffline, setIsOffline] = useState(false)
   const [textSizeOpen, setTextSizeOpen] = useState(false)
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false)
@@ -1312,6 +1314,13 @@ function WhatsAppAppInner() {
         run: () => setUpdateOpen(true),
       },
       {
+        id: 'media-intelligence',
+        label: 'Media intelligence',
+        icon: <Sparkles />,
+        keywords: 'ocr documents transcripts duplicates collections media',
+        run: () => setMediaIntelOpen(true),
+      },
+      {
         id: 'diagnostics',
         label: 'Performance diagnostics',
         icon: <Activity />,
@@ -2008,6 +2017,7 @@ function WhatsAppAppInner() {
         onClose={() => setMediaHubOpen(false)}
         onOpenMessage={openFromSearch}
         initialChatId={mediaHubChat}
+        onOpenIntelligence={() => setMediaIntelOpen(true)}
       />
 
       {/* Interactive animated guide */}
@@ -2040,6 +2050,7 @@ function WhatsAppAppInner() {
         onOpenCommunity={() => setCommunityOpen(true)}
         onOpenUpdate={() => setUpdateOpen(true)}
         onOpenDiagnostics={() => setDiagnosticsOpen(true)}
+        onOpenMediaIntelligence={() => setMediaIntelOpen(true)}
       />
 
       {/* Keyboard shortcuts list (#7) */}
@@ -2058,6 +2069,11 @@ function WhatsAppAppInner() {
       <CommunitySupportDialog open={communityOpen} onOpenChange={setCommunityOpen} />
       <UpdateDialog open={updateOpen} onOpenChange={setUpdateOpen} />
       <DiagnosticsDialog open={diagnosticsOpen} onOpenChange={setDiagnosticsOpen} />
+      <MediaIntelligenceDialog
+        open={mediaIntelOpen}
+        onOpenChange={setMediaIntelOpen}
+        onOpenMessage={openFromSearch}
+      />
 
       {/* Notification-style incoming-message toasts (playful simulator) */}
       <NotifToasts chats={chats} onOpenChat={openChat} />

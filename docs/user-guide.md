@@ -100,6 +100,9 @@ feature before touching your own data.
 | Revisit the highlights | More menu → **Bookmarks**; bookmark any message via right-click / long-press |
 | See the year at a glance | More menu → **Year in review** |
 | Star a message | Hover → ⭐ (syncs into the full backup) |
+| Search inside screenshots | Settings → **Media intelligence** → OCR; downloads are disclosed and cached locally |
+| Find duplicate files | Media intelligence → Duplicates; exact content hashes only, no automatic deletion |
+| Organize attachments | Media intelligence → Collections/Tags; favorites also come from message stars |
 
 ## 5 · Move to a new device (data portability)
 

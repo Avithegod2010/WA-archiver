@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { AudioLines, Copy, Mic, Pause, Play, X } from 'lucide-react'
+import { AudioLines, Check, Copy, Mic, Pause, Pencil, Play, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import {
@@ -31,6 +31,7 @@ import {
 import { useData } from './data-provider'
 import {
   cachedTranscript,
+  setTranscript as saveCachedTranscript,
   transcribeAudio,
   type AsrProgress,
 } from '@/lib/whisper-asr'
@@ -151,6 +152,8 @@ export function VoicePlayer({
 
   // AI speech-to-text (additive): idle → loading → done/error per voice note.
   const [transcript, setTranscript] = useState<string | null>(null)
+  const [editingTranscript, setEditingTranscript] = useState(false)
+  const [transcriptDraft, setTranscriptDraft] = useState('')
   const [transcribing, setTranscribing] = useState(false)
   // Device transport (Phase 4): Whisper runs locally — 'download' covers the
   // one-time model fetch (~45 MB) with a byte-accurate percentage.
@@ -556,9 +559,18 @@ export function VoicePlayer({
           aria-live="polite"
           className="rounded-lg bg-black/[0.04] px-3 py-2 dark:bg-white/[0.06]"
         >
-          <p className="max-h-40 overflow-y-auto whitespace-pre-wrap text-[13px] italic leading-snug text-(--wa-text)/80">
-            {transcript}
-          </p>
+          {editingTranscript ? (
+            <textarea
+              value={transcriptDraft}
+              onChange={(e) => setTranscriptDraft(e.target.value)}
+              aria-label="Edit transcript"
+              className="max-h-40 w-full resize-y rounded bg-white/70 p-2 text-[12.5px] text-(--wa-text) outline-none dark:bg-black/20"
+            />
+          ) : (
+            <p className="max-h-40 overflow-y-auto whitespace-pre-wrap text-[13px] italic leading-snug text-(--wa-text)/80">
+              {transcript}
+            </p>
+          )}
           <div className="mt-1.5 flex items-center gap-1">
             <button
               type="button"
@@ -568,6 +580,45 @@ export function VoicePlayer({
               <Copy aria-hidden="true" className="h-3 w-3" />
               Copy
             </button>
+            {editingTranscript ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (saveCachedTranscript(seed, transcriptDraft)) {
+                      setTranscript(transcriptDraft.trim())
+                      setEditingTranscript(false)
+                      toast.success('Transcript saved locally')
+                    } else {
+                      toast.error('Could not save the transcript')
+                    }
+                  }}
+                  className="flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-semibold text-(--wa-accent)"
+                >
+                  <Check aria-hidden="true" className="h-3 w-3" />
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingTranscript(false)}
+                  className="flex h-6 items-center px-2 text-[11px] text-(--wa-text-2)"
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setTranscriptDraft(transcript ?? '')
+                  setEditingTranscript(true)
+                }}
+                className="flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-semibold text-(--wa-text-2) transition-colors hover:bg-black/10 dark:hover:bg-white/10"
+              >
+                <Pencil aria-hidden="true" className="h-3 w-3" />
+                Correct
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setTranscript(null)}

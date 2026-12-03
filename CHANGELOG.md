@@ -3,6 +3,34 @@
 All notable changes to WA Archiver are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.13.0] — 2026-12-03
+
+Media Intelligence: local attachment metadata, OCR, document safety, unified
+search and duplicate detection. No account, cloud AI, paid key or tracking.
+
+### Added
+- Unified attachment classification covering photos, videos, voice notes,
+  audio, documents, links, locations, contacts, GIFs, stickers and other files.
+- Local attachment metadata: favorites, tags, notes, collections (manual and
+  rule-based smart collections) and cached processing status, with a sanitized
+  metadata export that excludes extracted text.
+- Optional **offline OCR** using Apache-2.0 `tesseract.js@7.0.0`: per-language
+  packs with disclosed sizes and source, progress, cancellation, local text
+  caching and graceful unreadable-image handling. OCR never uploads images.
+- Document safety helpers: magic-byte format detection, explicit blocking of
+  HTML/SVG/JS/macro-enabled files, plain-text extraction for text formats and
+  script-free preview markup.
+- Voice transcript corrections: a public local transcript setter, editable
+  transcripts in the voice player, and less destructive transcript pruning.
+- Unified local search index over messages, filenames, OCR text, document
+  text, transcripts, tags/notes and link text, with source labels and filters.
+- Content-hash duplicate grouping with reclaimable-size estimates and a
+  keep/remove plan that never deletes anything automatically.
+
+### Changed
+- Version metadata bumped to 1.13.0 / versionCode 17; the v1.12 privacy,
+  security and performance work is preserved.
+
 ## [1.12.0] — 2026-12-03
 
 Measured performance work and community/update surfaces. No data migration,

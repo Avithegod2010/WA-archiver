@@ -250,6 +250,7 @@ export function SettingsDialog({
   onOpenCommunity,
   onOpenUpdate,
   onOpenDiagnostics,
+  onOpenMediaIntelligence,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -260,6 +261,7 @@ export function SettingsDialog({
   onOpenCommunity?: () => void
   onOpenUpdate?: () => void
   onOpenDiagnostics?: () => void
+  onOpenMediaIntelligence?: () => void
 }) {
   // Active transport (Phase 2) — server REST vs on-device engine
   const { mode, data, modeResolved } = useData()
@@ -2421,6 +2423,17 @@ export function SettingsDialog({
               >
                 <Activity className="h-4 w-4" aria-hidden />
                 Performance diagnostics
+              </Button>
+            )}
+            {onOpenMediaIntelligence && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onOpenMediaIntelligence}
+                className="mt-2 w-full justify-start gap-1.5"
+              >
+                <Sparkles className="h-4 w-4" aria-hidden />
+                Media intelligence
               </Button>
             )}
           </div>

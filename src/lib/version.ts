@@ -4,7 +4,7 @@
  * the same number. Bump all three together on release.
  */
 
-export const APP_VERSION = '1.12.0'
+export const APP_VERSION = '1.13.0'
 
 /** GitHub Releases page — wired into the guide/about dialog. */
 export const RELEASES_URL = 'https://github.com/Avithegod2010/WA-archiver/releases'

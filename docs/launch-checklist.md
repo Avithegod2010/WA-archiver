@@ -7,6 +7,19 @@ every release.
 
 ---
 
+## v1.13.0 release checks (versionCode 17, prepared 2026-12-03)
+
+- [ ] Version metadata consistent (1.13.0 / 17) in package.json, version.ts,
+      gradle, CHANGELOG, website, README and Fastlane `changelogs/17.txt`.
+- [ ] OCR model disclosure matches `docs/v1.13.0-ocr-research.md`; downloads
+      respect the model-download privacy switch and work offline when cached.
+- [ ] No image, transcript or document text is sent to any external service by
+      default; verify with network logging in strict offline mode.
+- [ ] Media metadata export contains no message text, filenames or personal
+      data; duplicate cleanup requires confirmation and never deletes originals.
+- [ ] All regression suites pass: `bun run test:all`, tsc, lint, static and
+      standalone builds, Android debug build.
+
 ## v1.12.0 release checks (versionCode 16, prepared 2026-12-03)
 
 - [ ] Version metadata consistent: `package.json`, `src/lib/version.ts`,
