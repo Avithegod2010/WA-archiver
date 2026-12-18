@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { buildWhatsAppText, safeFileTitle } from '@/lib/export-text'
+import { verifyRoundTrip } from '@/lib/export-verify'
 import { buildChatHtml } from '@/lib/export-html'
 import { buildAttachmentManifest, selectExportMessages } from '@/lib/archive/exports'
 import { MESSAGE_SELECT, parseReactions, withReplyTos } from '@/lib/message-dto'
@@ -291,6 +292,11 @@ export async function GET(
   }
 
   const text = buildWhatsAppText(filtered)
+  if (format === null && params.get('verify') === '1') {
+    return NextResponse.json(verifyRoundTrip(filtered, text), {
+      headers: { 'Cache-Control': 'no-store' },
+    })
+  }
 
   if (format === 'html') {
     const rows = await db.message.findMany({

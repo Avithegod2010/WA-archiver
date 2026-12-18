@@ -32,6 +32,11 @@ FAIL_PATTERNS='(pplx-[A-Za-z0-9]{40,}|sk-ant-[A-Za-z0-9_-]{80,}|tvly-[A-Za-z0-9]
 # Shapes that are often legitimate in a shipped app but worth a human look.
 WARN_PATTERNS='(AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9]{32,})'
 
+if (( $# == 0 )); then
+  echo "error: at least one release artifact is required" >&2
+  exit 2
+fi
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -43,7 +48,8 @@ scan_one() {
   local dest="$work/$(basename "$artifact")"
 
   if [ ! -e "$artifact" ]; then
-    echo "skip (not found): $artifact"
+    echo "::error::Release artifact is missing: $artifact"
+    status=1
     return 0
   fi
 
@@ -52,13 +58,13 @@ scan_one() {
 
   case "$artifact" in
     *.apk|*.aab|*.zip|*.jar)
-      unzip -qq -o "$artifact" -d "$dest" || echo "note: partial extraction of $artifact"
+      unzip -qq -o "$artifact" -d "$dest" || status=1
       ;;
     *.tar.gz|*.tgz)
-      tar -xzf "$artifact" -C "$dest" || echo "note: partial extraction of $artifact"
+      tar -xzf "$artifact" -C "$dest" || status=1
       ;;
     *)
-      cp -R "$artifact" "$dest/" 2>/dev/null || true
+      cp -R "$artifact" "$dest/" 2>/dev/null || status=1
       ;;
   esac
 

@@ -71,6 +71,8 @@ import {
 } from './RestorePickerDialog'
 import {
   cloudFileUrl,
+  disableCloudAutoPush,
+  enableCloudAutoPush,
   filterBackupJson,
   getCloudSyncConfig,
   listSnapshots,
@@ -89,7 +91,7 @@ import {
   looksLikeSyncFile,
 } from '@/lib/sync-crypto'
 import { isDeltaEnvelope } from '@/lib/sync-delta'
-import { isNetworkFeatureAllowed } from '@/lib/privacy-settings'
+import { isNetworkFeatureAllowed, networkBlockedMessage } from '@/lib/privacy-settings'
 import {
   buildConsentUrl,
   defaultRedirectUri,
@@ -328,8 +330,6 @@ export function CloudSyncCard({
     gdriveRefreshToken: gdriveRefreshToken.trim(),
     historyKeep,
     autoPush,
-    // passphrase persists only while auto-push is on (device-local)
-    syncPassphrase: autoPush && pwOk ? passphrase : saved?.syncPassphrase ?? '',
     syncSelectedOnly,
     syncChatIds,
     incremental,
@@ -377,8 +377,9 @@ export function CloudSyncCard({
   }
 
   const persist = (cfg: CloudSyncConfig) => {
-    saveCloudSyncConfig(cfg)
-    setSavedCfg(cfg)
+    const next = saveCloudSyncConfig(cfg)
+    setSavedCfg(next)
+    setAutoPush(next.autoPush === true)
   }
 
   // Keep the local "saved" mirror fresh without re-reading storage on render.
@@ -707,9 +708,10 @@ export function CloudSyncCard({
         </span>
       </h3>
       <p className="text-[11.5px] leading-snug text-(--wa-text-2)">
-        Push the encrypted backup to {providerLabel} and pull it back on
-        another device. The provider only ever stores ciphertext — your
-        passphrase never leaves this device.
+        Sync an encrypted messages backup through {providerLabel}. It contains
+        chats, messages and attachment references, not the actual media files.
+        Keep your original WhatsApp exports and save important media separately.
+        Your passphrase never leaves this device.
         {!proxy && ' Device build: connects directly from the app.'}
       </p>
 
@@ -916,6 +918,10 @@ export function CloudSyncCard({
                   gdriveClientSecret.trim().length < 10
                 }
                 onClick={() => {
+                  if (!isNetworkFeatureAllowed('cloudSync')) {
+                    toast.error(networkBlockedMessage('cloudSync'))
+                    return
+                  }
                   const redirect =
                     gdriveRedirect.trim() || defaultRedirectUri()
                   if (!redirect) {
@@ -945,8 +951,9 @@ export function CloudSyncCard({
               <p className="text-[10px] leading-snug text-(--wa-text-2)">
                 Create the client at console.cloud.google.com (type: Web
                 application, scope drive.file, redirect = this page URL). The
-                secret never leaves this device. Paste-a-token below still
-                works as a fallback.
+                secret is used to exchange tokens with Google, through your
+                self-hosted server in server mode. You can paste an access
+                token below instead.
               </p>
             </div>
             <p className="col-span-full text-[10.5px] leading-snug text-(--wa-text-2)">
@@ -1015,18 +1022,29 @@ export function CloudSyncCard({
             id="cloud-autopush"
             checked={autoPush}
             onCheckedChange={(v) => {
-              if (v && !pwOk && (saved?.syncPassphrase ?? '').length < 8) {
-                toast.error(
-                  'Enter the encryption passphrase first — auto-push reuses it'
-                )
+              if (!v) {
+                setAutoPush(false)
+                try {
+                  setSavedCfg(disableCloudAutoPush())
+                  toast.success('Auto-push off. Manual sync is still available.')
+                } catch {
+                  setSavedCfg(getCloudSyncConfig())
+                  toast.error('Auto-push stopped for this session, but the change could not be saved. Try again before closing the app.')
+                }
                 return
               }
-              setAutoPush(v)
-              if (v && pwOk) {
-                persist({ ...currentConfig(), autoPush: true, syncPassphrase: passphrase })
-                toast.success(
-                  'Auto-push on — the cloud copy now updates after every import / export'
-                )
+              if (!fieldsOk || !pwOk) {
+                toast.error('Configure the cloud destination and enter the encryption passphrase first')
+                return
+              }
+              try {
+                setSavedCfg(enableCloudAutoPush(currentConfig(), passphrase))
+                setAutoPush(true)
+                toast.success('Auto-push on — the encrypted backup updates after import or export.')
+              } catch {
+                toast.error(!isNetworkFeatureAllowed('cloudSync')
+                  ? networkBlockedMessage('cloudSync')
+                  : 'Could not save the Auto-push setting')
               }
             }}
           />
@@ -1034,7 +1052,7 @@ export function CloudSyncCard({
         <p className="text-[10.5px] leading-snug text-(--wa-text-2)">
           {autoPush
             ? 'On. The sync passphrase is kept on this device only so background pushes can run.'
-            : 'Off. Turn on to never have a stale cloud copy (passphrase stays device-local).'}
+            : 'Off. Manual sync still works. Turn on to send an encrypted backup to the configured provider after imports and exports.'}
         </p>
         <div className="flex items-center justify-between gap-3">
           <Label

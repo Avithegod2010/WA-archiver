@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import JSZip from 'jszip'
 import { db } from '@/lib/db'
 import { parseWhatsAppText, guessTitleFromFilename } from '@/lib/whatsapp-parser'
 import type { ParsedMessage } from '@/lib/whatsapp-parser'
-import { refreshChatAggregates, MEDIA_TYPES } from '@/lib/chat-service'
+import { refreshChatAggregates } from '@/lib/chat-service'
 import {
   saveMediaFile,
   removeChatMedia,
@@ -12,6 +13,7 @@ import {
   isAudioName,
   zipEntrySize,
 } from '@/lib/media-store'
+import { ArchiveEntryTooLarge, readArchiveEntry } from '@/lib/read-archive-entry'
 import { assertAppUnlocked } from '@/lib/server-lock'
 
 export const runtime = 'nodejs'
@@ -75,6 +77,10 @@ export async function POST(req: NextRequest) {
   // Phase 1 — read the body fully, validate, parse (pre-stream).
   // Any failure here responds with a single NDJSON error line + status.
   // ------------------------------------------------------------------
+  const ensureRequestActive = () => {
+    if (req.signal.aborted) throw new Error('Import cancelled')
+  }
+  if (req.signal.aborted) return ndjsonError(408, 'Import cancelled.')
   let file: File | null = null
   let includeAudio = true
   let dateFormat: string | undefined
@@ -117,8 +123,6 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const buf = Buffer.from(await file.arrayBuffer())
-
   let chatText: string
   let txtName: string | null = null
   const fileEntries: { name: string; entry: JSZip.JSZipObject }[] = []
@@ -126,7 +130,7 @@ export async function POST(req: NextRequest) {
   if (isZip) {
     let zip: JSZip
     try {
-      zip = await JSZip.loadAsync(buf)
+      zip = await JSZip.loadAsync(await file.arrayBuffer())
     } catch {
       return ndjsonError(
         400,
@@ -156,14 +160,23 @@ export async function POST(req: NextRequest) {
         'Chat transcript inside the ZIP is too large (max 20 MB uncompressed).'
       )
     }
-    chatText = await txtEntry.async('string')
+    try {
+      chatText = (await readArchiveEntry(txtEntry, MAX_TXT_BYTES, ensureRequestActive)).toString('utf8')
+    } catch (error) {
+      if (req.signal.aborted) return ndjsonError(408, 'Import cancelled.')
+      if (error instanceof ArchiveEntryTooLarge) {
+        return ndjsonError(413, 'Chat transcript too large (max 20 MB uncompressed).')
+      }
+      return ndjsonError(400, 'The transcript inside the archive could not be read.')
+    }
   } else {
     if (file.size > MAX_TXT_BYTES) {
       return ndjsonError(413, 'Chat transcript too large (max 20 MB uncompressed).')
     }
-    chatText = buf.toString('utf8')
+    chatText = await file.text()
   }
 
+  if (req.signal.aborted) return ndjsonError(408, 'Import cancelled.')
   const parsed = parseWhatsAppText(chatText, { dateFormat, timezone })
   if (parsed.messages.length === 0) {
     return ndjsonError(
@@ -179,10 +192,11 @@ export async function POST(req: NextRequest) {
   // ------------------------------------------------------------------
   // Phase 2 — persist + stream progress as NDJSON while saving.
   // ------------------------------------------------------------------
-  let aborted = false
-  req.signal.addEventListener('abort', () => {
-    aborted = true
-  })
+  let streamCancelled = false
+  const cancelled = () => req.signal.aborted || streamCancelled
+  const ensureActive = () => {
+    if (cancelled()) throw new Error('Import cancelled')
+  }
 
   const total = parsed.messages.length
   const encoder = new TextEncoder()
@@ -191,53 +205,60 @@ export async function POST(req: NextRequest) {
     async start(controller) {
       let closed = false
       const send = (obj: Record<string, unknown>) => {
-        if (closed || aborted) return
+        if (closed || cancelled()) return
         try {
           controller.enqueue(encoder.encode(JSON.stringify(obj) + '\n'))
         } catch {
           closed = true
+          streamCancelled = true
         }
       }
 
-      let chatId: string | null = null
+      const chatId = randomUUID().replaceAll('-', '')
+      let committed = false
       let persisted = 0
 
       try {
         send({ type: 'start', name, chats: 1, messages: total })
 
-        const chat = await db.chat.create({
-          data: { title, isGroup: parsed.isGroup, sourceFile: name },
-        })
-        chatId = chat.id
+        // Reserve an ID off-database. Staged media cannot be reached by a
+        // visible chat until the transcript and aggregates commit together.
+        ensureActive()
 
         // Extract media files (ZIP exports) — same handling as /api/import.
         const mediaMap = new Map<string, string>()
+        const wanted = new Set<string>()
+        for (const m of parsed.messages) {
+          if (m.mediaName && (includeAudio || !isAudioName(m.mediaName))) wanted.add(m.mediaName.toLowerCase())
+        }
         if (isZip) {
           const mediaCandidates = fileEntries.filter(
-            (f) => f.name !== txtName && !/\.txt$/i.test(f.name)
+            (f) => f.name !== txtName &&
+              !/\.txt$/i.test(f.name) &&
+              wanted.has((f.name.split('/').pop() ?? f.name).toLowerCase())
           )
           let totalExtracted = 0 // zip-bomb guard: cumulative uncompressed bytes
           for (const f of mediaCandidates.slice(0, MAX_MEDIA_FILES)) {
-            if (aborted) break
+            ensureActive()
             // Skip voice notes entirely when audio is excluded
             const base = f.name.split('/').pop() ?? f.name
-            if (!includeAudio && isAudioName(base)) continue
+            if ((!includeAudio && isAudioName(base)) || mediaMap.has(base.toLowerCase())) continue
             // Reject oversized entries BEFORE decompressing them into memory.
             const declared = zipEntrySize(f.entry)
             if (declared >= 0 && declared > MAX_ENTRY_BYTES) continue
             if (declared >= 0 && totalExtracted + declared > MAX_TOTAL_EXTRACT_BYTES) break
             try {
-              const data = await f.entry.async('nodebuffer')
+              const data = await readArchiveEntry(f.entry, Math.min(MAX_ENTRY_BYTES, MAX_TOTAL_EXTRACT_BYTES - totalExtracted), ensureActive)
               if (!data || data.length === 0 || data.length > MAX_ENTRY_BYTES) {
                 continue
               }
               totalExtracted += data.length
               if (totalExtracted > MAX_TOTAL_EXTRACT_BYTES) break
-              const stored = await saveMediaFile(chat.id, base, data)
+              const stored = await saveMediaFile(chatId, base, data)
               mediaMap.set(base.toLowerCase(), stored)
               // Warm the video poster thumbnail (best effort, non-fatal)
               if (isVideoName(stored)) {
-                await generateVideoPoster(chat.id, stored).catch(
+                await generateVideoPoster(chatId, stored).catch(
                   () => undefined
                 )
               }
@@ -257,50 +278,39 @@ export async function POST(req: NextRequest) {
                 ? { ...m, mediaName: null }
                 : m
             )
-        const rows = persistedMessages.map((m: ParsedMessage, i: number) => {
-          let mediaPath: string | null = null
-          let mediaName: string | null = m.mediaName
-
-          if (mediaName) {
-            const stored = mediaMap.get(mediaName.toLowerCase())
-            if (stored) {
-              mediaPath = stored
-              mediaName = stored.split('/').pop() ?? stored
-            }
-          }
-
+        const rowForMessage = (m: ParsedMessage, i: number) => {
+          const stored = m.mediaName ? mediaMap.get(m.mediaName.toLowerCase()) : undefined
+          const mediaName = stored ? stored.split('/').pop() ?? stored : m.mediaName
           return {
-            chatId: chat.id,
+            chatId,
             idx: i,
             ts: m.ts,
             sender: m.sender,
             body: m.body.slice(0, 8000),
             type: m.type,
-            mediaPath,
+            mediaPath: stored ?? null,
             mediaName: mediaName ? mediaName.slice(0, 255) : null,
-            pollOptions: m.pollOptions?.length
-              ? JSON.stringify(m.pollOptions)
-              : null,
-            isMedia: MEDIA_TYPES.has(m.type) && !!mediaPath,
+            pollOptions: m.pollOptions?.length ? JSON.stringify(m.pollOptions) : null,
           }
-        })
+        }
 
-        let lastEmit = 0
-        for (let i = 0; i < rows.length; i += PERSIST_CHUNK) {
-          if (aborted) break
-          const chunk = rows
-            .slice(i, i + PERSIST_CHUNK)
-            .map(({ isMedia: _isMedia, ...r }) => r)
-          await db.message.createMany({ data: chunk })
-
-          for (let j = 0; j < chunk.length; j++) {
-            persisted++
+        ensureActive()
+        // Bound per-batch allocations and keep the archive invisible until
+        // every message and the summary are committed. No slow file I/O runs
+        // while the SQLite write transaction is held.
+        await db.$transaction(async (tx) => {
+          ensureActive()
+          await tx.chat.create({ data: { id: chatId, title, isGroup: parsed.isGroup, sourceFile: name } })
+          let lastEmit = 0
+          for (let i = 0; i < persistedMessages.length; i += PERSIST_CHUNK) {
+            ensureActive()
+            const chunk = persistedMessages.slice(i, i + PERSIST_CHUNK)
+            await tx.message.createMany({ data: chunk.map((m, j) => rowForMessage(m, i + j)) })
+            persisted += chunk.length
             const now = Date.now()
-            const isLast = persisted === total
-            // Throttle to ~40 lines/sec; always emit the final message.
-            if (isLast || now - lastEmit >= EMIT_INTERVAL_MS) {
+            if (persisted === total || now - lastEmit >= EMIT_INTERVAL_MS) {
               lastEmit = now
-              const m = persistedMessages[i + j]
+              const m = chunk[chunk.length - 1]
               send({ type: 'progress', parsed: persisted })
               send({
                 type: 'message',
@@ -312,30 +322,30 @@ export async function POST(req: NextRequest) {
               })
             }
           }
-
-          // Yield to the event loop so flushed chunks reach the client.
-          await new Promise((r) => setTimeout(r, 0))
-        }
-
-        await refreshChatAggregates(chat.id)
-
-        if (aborted) return // client is gone — nothing left to stream
-        send({ type: 'done', chatIds: [chat.id], count: persisted })
-      } catch (err) {
-        // Clean up half-imported chat on failure
-        if (chatId) {
-          try {
-            await db.chat.delete({ where: { id: chatId } })
-            await removeChatMedia(chatId)
-          } catch {
-            /* ignore */
-          }
-        }
-        console.error('Streamed import failed:', err)
+          ensureActive()
+          await refreshChatAggregates(chatId, tx)
+          ensureActive()
+        }, { timeout: 120_000 })
+        committed = true
         send({
-          type: 'error',
-          message: 'Import failed. Please check the file and try again.',
+          type: 'done', chatIds: [chatId], count: persisted,
+          attachmentsAdded: mediaMap.size, missingAttachments: wanted.size - mediaMap.size,
         })
+      } catch {
+        if (!committed) {
+          // The database transaction already rolled back. Delete only this
+          // import's staged attachments; never delete an existing archive.
+          await removeChatMedia(chatId).catch(() => {
+            console.error('stream-import-media-cleanup-failed')
+          })
+        }
+        if (!cancelled()) {
+          console.error('stream-import-failed')
+          send({
+            type: 'error',
+            message: 'Import failed. Please check the file and try again.',
+          })
+        }
       } finally {
         closed = true
         try {
@@ -346,7 +356,7 @@ export async function POST(req: NextRequest) {
       }
     },
     cancel() {
-      aborted = true
+      streamCancelled = true
     },
   })
 

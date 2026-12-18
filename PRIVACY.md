@@ -59,13 +59,18 @@ credentials** to remove them.
 | Feature | Default | What is sent | Where it goes | Turn off in |
 |---|---|---|---|---|
 | Update check | On, once per day | Nothing but the request itself | `api.github.com` (public GitHub Releases API) | Privacy & Security → Update checks |
-| Link previews | On when a chat contains links | The URL being previewed | Your own server, which fetches the page (title/image only) | Privacy & Security → Link previews |
+| Link previews | Off unless enabled | The URL being previewed | Your own server, which fetches the page (title/image only) | Privacy & Security → Link previews |
 | AI tools | Off until you add a key *and* press an action | The selected message text, your prompt, and your key | The provider you choose in Settings → AI: Google Gemini, OpenAI, Anthropic or OpenRouter. Your key is sent directly to that provider; WA Archiver stores no key on a server. | Privacy & Security → AI features |
-| Cloud sync | Off until configured | The **encrypted** `.wasync` archive and provider credentials | Your WebDAV server, S3-compatible bucket, or Google Drive | Privacy & Security → Cloud sync |
+| Cloud sync | Off until configured | The **encrypted** `.wasync` archive and provider credentials | Your WebDAV server, S3-compatible bucket, or Google Drive; in server mode, provider requests go through your own server | Privacy & Security → Cloud sync |
 | Voice-model download | On first transcription only | Nothing (a plain file download) | Hugging Face CDN via jsDelivr (transformers.js/ONNX wasm + Whisper tiny, ~45 MB) | Privacy & Security → Voice-model downloads |
 | OCR language/model download | On first OCR only | Nothing (plain model files); **no image is uploaded** | `tessdata.projectnaptha.com` language packs (English ~10.9 MB; Hindi ~1.4 MB; Urdu ~1.0 MB; Marathi ~1.9 MB; Tamil ~1.4 MB) and the Apache-2.0 `tesseract.js` core (~45 MB unpacked) | Privacy & Security → Model downloads |
-| External media & maps | On | A hostname (favicon) or coordinates (reverse geocode) | `www.google.com/s2/favicons`, `nominatim.openstreetmap.org` | Privacy & Security → External media & maps |
-| Server-side transcription (self-hosted only) | Available when configured | The voice note audio | The server's built-in ASR provider | Privacy & Security → Server transcription, or `WA_OFFLINE=1` on the server |
+| External media & maps | Off unless enabled | A hostname (favicon) or coordinates (reverse geocode) | `www.google.com/s2/favicons`, `nominatim.openstreetmap.org` | Privacy & Security → External media & maps |
+| Server-side transcription (self-hosted only) | Off unless enabled and configured | The voice note audio | The server's built-in ASR provider | Privacy & Security → Server transcription, or `WA_OFFLINE=1` on the server |
+
+Auto-push is off until explicitly enabled. Turning it off removes the saved
+backup passphrase, stops queued uploads, and attempts to cancel browser requests
+already in progress. An upload already accepted by your server or cloud provider
+cannot be recalled. You can still run manual sync by entering the passphrase.
 
 **Strict offline mode** in Privacy & Security blocks every row above in one
 switch. Import, search, reading, export, encrypted backups, selective restore,

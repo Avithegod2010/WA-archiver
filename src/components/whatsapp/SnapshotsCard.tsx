@@ -150,7 +150,8 @@ export function SnapshotsCard() {
       </div>
       <p className="text-[11.5px] leading-snug text-(--wa-text-2)">
         Rolling restore points — one is taken automatically after every
-        import. The newest {MAX_SNAPSHOTS} are kept on this device only.
+        import. The newest {MAX_SNAPSHOTS} are kept on this device only. They
+        preserve chat data, not separate attachment files.
       </p>
 
       {rows && rows.length > 0 && (

@@ -147,6 +147,13 @@ export function VaultDialog({
             )
           })}
 
+          <p className="text-[12px] leading-snug text-(--wa-text-2)">
+            Named vaults organize chats. Neither a vault nor the app PIN encrypts
+            the chat database. Android app storage protection is separate from
+            passphrase encryption for exported messages backups. Android system
+            backups do not include the archive: keep your original exports and
+            media before uninstalling or clearing app storage.
+          </p>
           <div className="flex flex-wrap items-end gap-2 rounded-lg bg-black/[0.03] p-3 dark:bg-white/[0.04]">
             <label className="min-w-0 flex-1 text-[11.5px] text-(--wa-text-2)">
               New vault name

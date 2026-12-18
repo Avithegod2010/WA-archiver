@@ -21,6 +21,8 @@
  */
 
 import { SCHEMA_SQL, SCHEMA_VERSION } from './schema'
+import { packBrowserSnapshot, SnapshotFlush, unpackBrowserSnapshot } from './browser-snapshot'
+import { type SqlBatchStatement } from './native-snapshot'
 import { assetUrl } from '@/lib/asset-base'
 import {
   NativeDriver,
@@ -129,33 +131,43 @@ async function idbOpen(): Promise<IDBDatabase> {
 
 async function idbPut(key: string, value: Uint8Array): Promise<void> {
   const db = await idbOpen()
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE, 'readwrite')
-    tx.objectStore(IDB_STORE).put(value.slice(), key)
-    tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write failed'))
-  })
-  db.close()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite')
+      tx.objectStore(IDB_STORE).put(value.slice(), key)
+      tx.oncomplete = () => resolve()
+      tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write failed'))
+    })
+  } finally {
+    db.close()
+  }
 }
 
 async function idbGet(key: string): Promise<Uint8Array | null> {
   const db = await idbOpen()
-  const result = await new Promise<Uint8Array | null>((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE, 'readonly')
-    const req = tx.objectStore(IDB_STORE).get(key)
-    req.onsuccess = () => resolve((req.result as Uint8Array) ?? null)
-    req.onerror = () => reject(req.error ?? new Error('IndexedDB read failed'))
-  })
-  db.close()
-  return result
+  try {
+    return await new Promise<Uint8Array | null>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly')
+      const req = tx.objectStore(IDB_STORE).get(key)
+      req.onsuccess = () => resolve((req.result as Uint8Array) ?? null)
+      req.onerror = () => reject(req.error ?? new Error('IndexedDB read failed'))
+    })
+  } finally {
+    db.close()
+  }
 }
 
 async function opfsWrite(bytes: Uint8Array): Promise<void> {
   const root = await navigator.storage.getDirectory()
   const handle = await root.getFileHandle(DB_FILE, { create: true })
   const writable = await handle.createWritable()
-  await writable.write(new Uint8Array(bytes))
-  await writable.close()
+  try {
+    await writable.write(new Uint8Array(bytes))
+    await writable.close()
+  } catch (error) {
+    await writable.abort().catch(() => undefined)
+    throw error
+  }
 }
 
 async function opfsRead(): Promise<Uint8Array | null> {
@@ -170,8 +182,8 @@ async function opfsDelete(): Promise<void> {
   const root = await navigator.storage.getDirectory()
   try {
     await root.removeEntry(DB_FILE)
-  } catch {
-    /* already gone */
+  } catch (error) {
+    if (!(error instanceof DOMException) || error.name !== 'NotFoundError') throw error
   }
 }
 
@@ -182,6 +194,8 @@ interface EngineDriver {
   run(sql: string, params?: unknown[]): Promise<void>
   /** Execute without marking dirty (bulk import paths — wasm only cares). */
   runNoSave(sql: string, params?: unknown[]): Promise<void>
+  /** Apply a set of mutations atomically. */
+  batch(statements: SqlBatchStatement[]): Promise<void>
   /** SELECT → row objects. */
   all(sql: string, params?: unknown[]): Promise<Record<string, unknown>[]>
   /** Single scalar value. */
@@ -207,12 +221,12 @@ class WasmDriver implements EngineDriver {
   readonly needsFlush = true
   private db: SqlJsDatabase | null = null
   private sql: SqlJsModule | null = null
-  private dirty = false
-  private saving = false
+  private readonly pending = new SnapshotFlush()
+  private generation = 0
 
   constructor(
     private readonly onDirtyChange: (dirty: boolean) => void,
-    private readonly onSaved: () => void
+    private readonly onSaved: (persistence: 'opfs' | 'indexeddb') => void
   ) {}
 
   async init(): Promise<'opfs' | 'indexeddb'> {
@@ -226,26 +240,42 @@ class WasmDriver implements EngineDriver {
     })
     this.sql = SQL
 
-    // Restore the last persisted snapshot: OPFS first, IndexedDB fallback.
-    let bytes: Uint8Array | null = null
-    let persistence: 'opfs' | 'indexeddb' = 'indexeddb'
-    if (opfsAvailable()) {
+    // Both backends may contain snapshots after an OPFS fallback. Old raw
+    // snapshots have no ordering metadata; preserve the legacy OPFS tie-break.
+    const hasOpfs = opfsAvailable()
+    const paths = await Promise.allSettled([
+      hasOpfs ? opfsRead().catch((error) => {
+        if (error instanceof DOMException && error.name === 'NotFoundError') return null
+        throw error
+      }) : Promise.resolve(null),
+      typeof indexedDB === 'undefined' ? Promise.resolve(null) : idbGet(DB_FILE),
+    ])
+    const locations = ['opfs', 'indexeddb'] as const
+    const candidates = paths.flatMap((result, i) => {
+      if (result.status !== 'fulfilled' || result.value == null) return []
+      const image = unpackBrowserSnapshot(result.value)
+      return image ? [{ ...image, persistence: locations[i] }] : []
+    }).sort((a, b) => b.generation - a.generation)
+    this.generation = candidates[0]?.generation ?? 0
+    for (const candidate of candidates) {
+      let db: SqlJsDatabase | undefined
       try {
-        bytes = await opfsRead()
-        persistence = 'opfs'
+        db = new SQL.Database(candidate.bytes)
+        db.run('SELECT COUNT(*) FROM sqlite_master')
+        db.run('PRAGMA foreign_keys = ON;')
+        this.db = db
+        return candidate.persistence
       } catch {
-        bytes = null
+        db?.close()
       }
     }
-    if (!bytes) {
-      bytes = await idbGet(DB_FILE).catch(() => null)
-      if (bytes) persistence = 'indexeddb'
-      else persistence = opfsAvailable() ? 'opfs' : 'indexeddb'
+    if (paths.some((result) => result.status === 'rejected' ||
+        (result.status === 'fulfilled' && result.value != null))) {
+      throw new Error('Device database could not be opened without losing the saved copy')
     }
-
-    this.db = new SQL.Database(bytes ?? null)
+    this.db = new SQL.Database()
     this.db.run('PRAGMA foreign_keys = ON;')
-    return persistence
+    return hasOpfs ? 'opfs' : 'indexeddb'
   }
 
   private assertDb(): SqlJsDatabase {
@@ -255,13 +285,28 @@ class WasmDriver implements EngineDriver {
 
   async run(sql: string, params?: unknown[]): Promise<void> {
     this.assertDb().run(sql, params)
-    this.dirty = true
+    this.pending.markChanged()
     this.onDirtyChange(true)
   }
 
   async runNoSave(sql: string, params?: unknown[]): Promise<void> {
     this.assertDb().run(sql, params)
-    this.dirty = true
+    this.pending.markChanged()
+  }
+
+  async batch(statements: SqlBatchStatement[]): Promise<void> {
+    if (!statements.length) return
+    const db = this.assertDb()
+    db.run('BEGIN')
+    try {
+      for (const { sql, params } of statements) db.run(sql, params)
+      db.run('COMMIT')
+    } catch (error) {
+      db.run('ROLLBACK')
+      throw error
+    }
+    this.pending.markChanged()
+    this.onDirtyChange(true)
   }
 
   async all(
@@ -285,12 +330,20 @@ class WasmDriver implements EngineDriver {
 
   async exec(sql: string): Promise<void> {
     this.assertDb().run(sql)
-    this.dirty = true
+    this.pending.markChanged()
     this.onDirtyChange(true)
   }
 
+  private exportImage(): Uint8Array {
+    const db = this.assertDb()
+    const bytes = db.export()
+    // sql.js reopens its connection during export; connection-level PRAGMAs reset.
+    db.run('PRAGMA foreign_keys = ON;')
+    return bytes
+  }
+
   async exportSnapshot(): Promise<Uint8Array> {
-    return this.assertDb().export()
+    return this.exportImage()
   }
 
   async importSnapshot(bytes: Uint8Array): Promise<void> {
@@ -305,82 +358,64 @@ class WasmDriver implements EngineDriver {
     this.db?.close()
     this.db = next
     this.db.run('PRAGMA foreign_keys = ON;')
-    this.dirty = true
+    this.pending.markChanged()
     this.onDirtyChange(true)
   }
 
   async byteLength(): Promise<number> {
     try {
-      return this.db ? this.db.export().length : 0
+      return this.db ? this.exportImage().length : 0
     } catch {
       return 0
     }
   }
 
-  isDirty(): boolean {
-    return this.dirty
-  }
-
-  clearDirty(): void {
-    this.dirty = false
-    this.onDirtyChange(false)
-  }
-
-  setSaving(saving: boolean): void {
-    this.saving = saving
-  }
-
-  isSaving(): boolean {
-    return this.saving
-  }
-
-  /** Flush the database image to OPFS/IndexedDB (wasm only). */
+  /** Flush the newest image, including mutations made during an async write. */
   async flush(): Promise<void> {
-    if (!this.db || !this.dirty || this.saving) return
-    this.saving = true
-    try {
-      const bytes = this.db.export()
-      try {
-        if (opfsAvailable()) {
+    if (!this.db) return
+    await this.pending.flush(async () => {
+      const bytes = packBrowserSnapshot(this.exportImage(), ++this.generation)
+      let persistence: 'opfs' | 'indexeddb' = 'indexeddb'
+      if (opfsAvailable()) {
+        try {
           await opfsWrite(bytes)
-        } else {
+          persistence = 'opfs'
+        } catch {
           await idbPut(DB_FILE, bytes)
         }
-      } catch {
-        // OPFS write can fail on transient quota/permission issues —
-        // degrade to IndexedDB rather than losing data.
+      } else {
         await idbPut(DB_FILE, bytes)
       }
-      this.dirty = false
-      this.onDirtyChange(false)
-      this.onSaved()
-    } finally {
-      this.saving = false
-    }
-    // A mutation may have landed while we were writing — run one more pass.
-    if (this.dirty) await this.flush()
+      this.onSaved(persistence)
+    })
+    this.onDirtyChange(this.pending.isDirty())
   }
 
   async close(): Promise<void> {
+    await this.flush()
     this.db?.close()
     this.db = null
   }
 
   async deletePersisted(): Promise<void> {
+    // No in-flight save may recreate a file after it is removed.
+    await this.close()
     if (opfsAvailable()) await opfsDelete()
-    try {
+    if (typeof indexedDB !== 'undefined') {
       const db = await idbOpen()
-      const tx = db.transaction(IDB_STORE, 'readwrite')
-      tx.objectStore(IDB_STORE).delete(DB_FILE)
-      await new Promise<void>((resolve) => {
-        tx.oncomplete = () => resolve()
-        tx.onerror = () => resolve()
-      })
-      db.close()
-    } catch {
-      /* ignore */
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, 'readwrite')
+          tx.objectStore(IDB_STORE).delete(DB_FILE)
+          tx.oncomplete = () => resolve()
+          tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('IndexedDB removal failed'))
+        })
+      } finally {
+        db.close()
+      }
     }
   }
+
 }
 
 // ---- The engine facade ------------------------------------------------------
@@ -388,7 +423,6 @@ class WasmDriver implements EngineDriver {
 export class LocalEngine {
   private driver: EngineDriver | null = null
   private wasm: WasmDriver | null = null
-  private native: NativeDriver | null = null
   private persistence: PersistenceKind | null = null
   private readyPromise: Promise<void> | null = null
   private saveTimer: ReturnType<typeof setTimeout> | null = null
@@ -411,7 +445,6 @@ export class LocalEngine {
     if (nativeAvailable()) {
       const native = new NativeDriver(DB_FILE)
       await native.open()
-      this.native = native
       this.driver = native
       this.persistence = 'native'
       await this.migrate()
@@ -427,7 +460,8 @@ export class LocalEngine {
           }, 600)
         }
       },
-      () => {
+      (persistence) => {
+        this.persistence = persistence
         this.lastSavedAt = new Date().toISOString()
       }
     )
@@ -496,6 +530,11 @@ export class LocalEngine {
     await this.assertDriver().runNoSave(sql, params)
   }
 
+  /** Apply a batch of bound-value statements atomically. */
+  async batch(statements: SqlBatchStatement[]): Promise<void> {
+    await this.assertDriver().batch(statements)
+  }
+
   /** SELECT returning rows as plain objects. */
   async all(
     sql: string,
@@ -525,24 +564,36 @@ export class LocalEngine {
       clearTimeout(this.saveTimer)
       this.saveTimer = null
     }
-    if (this.wasm) {
-      if (!this.wasm.isDirty() || this.wasm.isSaving()) return
-      await this.wasm.flush()
-    }
+    if (this.wasm) await this.wasm.flush()
     // Native driver: write-through, nothing to do.
   }
 
   /** Fresh empty database (used by wipe). */
   async reset(): Promise<void> {
     await this.ready()
-    await this.driver!.close()
-    this.driver = null
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer)
+      this.saveTimer = null
+    }
+    const driver = this.assertDriver()
+    this.driver = null // Block mutations while closing/deleting/initializing.
     this.wasm = null
-    this.native = null
-    await this.deletePersistedFile()
-    // Re-open from scratch (readyPromise cleared → full init runs again)
     this.readyPromise = null
-    await this.ready()
+    const restarting = (async () => {
+      try {
+        await driver.deletePersisted()
+      } catch (failure) {
+        // Re-open still-available data, but don't report the wipe as a success.
+        await this.init().catch(() => undefined)
+        throw failure
+      }
+      await this.init()
+    })()
+    this.readyPromise = restarting.catch((error) => {
+      this.readyPromise = null
+      throw error
+    })
+    await this.readyPromise
   }
 
   /** Snapshot bytes (rolling snapshots / backups). */
@@ -562,14 +613,6 @@ export class LocalEngine {
     await driver.importSnapshot(bytes)
     // Idempotent schema guard (older snapshots migrate forward) + persist.
     await this.migrate()
-  }
-
-  async deletePersistedFile(): Promise<void> {
-    if (this.native) {
-      await this.native.deleteDatabase()
-      return
-    }
-    if (this.wasm) await this.wasm.deletePersisted()
   }
 
   /** Register page-level flush hooks (call once after first ready()). */

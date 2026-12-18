@@ -47,11 +47,11 @@ export const DEFAULT_PRIVACY: PrivacySettings = {
   strictOffline: false,
   ai: true,
   cloudSync: true,
-  linkPreviews: true,
+  linkPreviews: false,
   updateChecks: true,
   modelDownloads: true,
-  externalMedia: true,
-  serverTranscription: true,
+  externalMedia: false,
+  serverTranscription: false,
 }
 
 export const NETWORK_FEATURE_LABELS: Record<
@@ -61,17 +61,17 @@ export const NETWORK_FEATURE_LABELS: Record<
   ai: {
     label: 'AI features',
     description:
-      'Sends the selected messages, prompts and wallpaper descriptions, plus your Gemini API key (when you add one), to the AI provider. Nothing is sent unless you press an AI action.',
+      'Sends the selected messages or other action input, your prompt, and your API key to the AI provider you selected. This requires a configured key and an explicit AI action.',
   },
   cloudSync: {
     label: 'Cloud sync',
     description:
-      'Uploads the encrypted .wasync archive to the WebDAV, S3 or Google Drive location you configured. The passphrase stays on this device.',
+      'Sends an encrypted messages backup to your configured WebDAV, S3 or Google Drive location. In server mode, server-proxied requests carry the required provider access credentials. The backup passphrase stays on the device.',
   },
   linkPreviews: {
     label: 'Link previews',
     description:
-      'Asks this app’s server to fetch the page behind a shared link (title and image only). Disable to keep links from leaving the device.',
+      'Off by default. If enabled, sends shared links to your self-hosted server, which fetches their titles and preview images from those websites.',
   },
   updateChecks: {
     label: 'Update checks',
@@ -86,14 +86,17 @@ export const NETWORK_FEATURE_LABELS: Record<
   externalMedia: {
     label: 'External media & maps',
     description:
-      'Loads site favicons, OpenStreetMap tiles and reverse-geocoding lookups. Chat photos and videos never use this — they are local files.',
+      'Off by default. If enabled, sends site hostnames or map coordinates to the favicon or mapping service. Chat photos and videos stay local.',
   },
   serverTranscription: {
     label: 'Server transcription',
     description:
-      'Self-hosted server only: uploads the voice note to the server’s ASR provider. The Android app transcribes on-device instead.',
+      'Off by default. If enabled in self-hosted mode, sends a voice note to your server’s configured transcription service. Android transcribes on-device instead.',
   },
 }
+
+// If a preference cannot be written, still honor it for this session.
+let unsavedPrivacy: { storage: Storage | null; settings: PrivacySettings } | null = null
 
 function storage(): Storage | null {
   if (typeof window === 'undefined') return null
@@ -122,6 +125,7 @@ function normalize(raw: unknown): PrivacySettings {
 
 export function getPrivacySettings(): PrivacySettings {
   const s = storage()
+  if (unsavedPrivacy?.storage === s) return { ...unsavedPrivacy.settings }
   if (!s) return { ...DEFAULT_PRIVACY }
   try {
     const raw = s.getItem(PRIVACY_SETTINGS_KEY)
@@ -133,13 +137,17 @@ export function getPrivacySettings(): PrivacySettings {
 }
 
 export function savePrivacySettings(next: PrivacySettings): void {
+  if (typeof window === 'undefined') return
   const s = storage()
-  if (!s) return
   const clean = normalize(next)
+  unsavedPrivacy = { storage: s, settings: clean }
   try {
-    s.setItem(PRIVACY_SETTINGS_KEY, JSON.stringify(clean))
+    if (s) {
+      s.setItem(PRIVACY_SETTINGS_KEY, JSON.stringify(clean))
+      unsavedPrivacy = null
+    }
   } catch {
-    /* storage unavailable — settings stay in-memory for this session */
+    // Keep the preference in memory until this tab can write it.
   }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(PRIVACY_EVENT))
@@ -162,8 +170,8 @@ export function resetPrivacySettings(): PrivacySettings {
 
 /**
  * The single question every network call site asks. `strictOffline` wins over
- * per-feature switches; an unknown/unavailable storage layer falls back to the
- * conservative default of "allowed" only because these features are opt-out.
+ * per-feature switches. Missing or unreadable preferences use fresh-install
+ * defaults; previously stored explicit booleans are preserved.
  */
 export function isNetworkFeatureAllowed(feature: NetworkFeature): boolean {
   const s = getPrivacySettings()

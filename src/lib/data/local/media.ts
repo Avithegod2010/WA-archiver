@@ -110,7 +110,7 @@ export async function putMediaBlob(
       storedAt: new Date().toISOString(),
     }
     const tx = db.transaction(STORE, 'readwrite')
-    tx.objectStore(STORE).put(record, `${chatId}/${stored}`)
+    tx.objectStore(STORE).add(record, `${chatId}/${stored}`)
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve()
       tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write failed'))
@@ -185,9 +185,9 @@ export async function clearAllMedia(): Promise<void> {
   try {
     const tx = db.transaction(STORE, 'readwrite')
     tx.objectStore(STORE).clear()
-    await new Promise<void>((resolve) => {
+    await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve()
-      tx.onerror = () => resolve()
+      tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('Could not clear local attachments'))
     })
   } finally {
     db.close()

@@ -23,7 +23,7 @@
  */
 
 import type { DataClient, TranscriptMessage } from '@/lib/data'
-import { buildWhatsAppText, type ExportMessage } from '@/lib/export-text'
+import { buildWhatsAppText, transcriptToExportMessage, type ExportMessage } from '@/lib/export-text'
 import type { ChatMessage } from '@/components/whatsapp/types'
 import {
   getFavChats,
@@ -156,25 +156,6 @@ function toExportMessage(m: ChatMessage): ExportMessage {
   }
 }
 
-/** Transcript row (incl. pending scheduled sends) → ExportMessage. */
-function fromTranscript(r: TranscriptMessage): ExportMessage {
-  const d = new Date(r.ts)
-  const sched = r.scheduledFor ? new Date(r.scheduledFor) : null
-  return {
-    ts: Number.isNaN(d.getTime()) ? new Date(0) : d,
-    sender: r.sender,
-    body: r.body,
-    type: r.type,
-    mediaName: r.mediaName,
-    edited: r.edited,
-    scheduledFor: sched && !isNaN(sched.getTime()) ? sched : null,
-    reactions: r.reactions ?? null,
-    replyTo: r.replyTo
-      ? { sender: r.replyTo.sender, body: r.replyTo.body }
-      : null,
-  }
-}
-
 /**
  * Build ONE combined WhatsApp-format .txt for all selected chats, with a
  * "== <chat title> ==" header per chat. Primary path: DataClient
@@ -205,7 +186,7 @@ export async function bulkExportChatsText(
           rows = null
         }
         if (rows) {
-          text = buildWhatsAppText(rows.map(fromTranscript))
+          text = buildWhatsAppText(rows.map(transcriptToExportMessage))
         } else {
           const detail = await data.getChatDetail(chat.id)
           text = buildWhatsAppText(detail.messages.map(toExportMessage))

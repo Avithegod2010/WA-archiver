@@ -308,6 +308,15 @@ export const strings = {
   'shell.toast.starFailed': 'स्टार अपडेट होऊ शकला नाही',
 
   /* App shell — import toasts */
+  'importDestination.title': 'WhatsApp एक्सपोर्ट आयात करा',
+  'importDestination.description': 'मीडियासह WhatsApp ZIP किंवा साधी TXT चॅट निवडा.',
+  'importDestination.device': 'फाइल याच डिव्हाइसवर राहील',
+  'importDestination.server': 'फाइल तुमच्या स्वतःच्या सर्व्हरवर अपलोड होईल',
+  'importDestination.resolving': 'आयातीचे ठिकाण तपासत आहे…',
+  'importDestination.guide': 'Android किंवा iPhone वर चॅट एक्सपोर्ट कशी करायची',
+  'importDestination.confirm': 'या फाइल्स अपलोड करायच्या?',
+  'importDestination.upload': 'सर्व्हरवर अपलोड करा',
+  'importDestination.files': 'निवडलेल्या फाइल्स: {count}',
   'shell.import.progressOf': '{total} पैकी {index} आयात होत आहे...',
   'shell.import.progressFile': '{name} आयात होत आहे...',
   'shell.import.doneMessages': '{count} संदेश आयात झाले',

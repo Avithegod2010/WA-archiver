@@ -29,6 +29,17 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
 
+      - name: Set up Node for storage tests
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Set up Java for signing fixtures
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -44,12 +55,16 @@ jobs:
       - name: Lint
         run: bun run lint
 
-      - name: Security regression tests
+      - name: Full regression suite
         env:
           DATABASE_URL: file:./ci-test.db
         run: |
           bunx prisma db push --skip-generate
-          bun run test:security
+          bun run test:all
+          node --test src/lib/data/local/storage-regression.node.mjs
+
+      - name: Verify release safeguards (offline fixtures)
+        run: bash scripts/test-release-safeguards.sh
 
       - name: Build (static export - same pipeline as the Android APK)
         run: bun run build:capacitor

@@ -85,13 +85,20 @@ interface TokenResponse {
 }
 
 async function tokenFetch(
-  params: Record<string, string>
+  params: Record<string, string>,
+  requestSignal?: (timeoutMs: number) => AbortSignal
 ): Promise<TokenExchangeResult> {
   // Privacy Center: the Drive token exchange/refresh is part of cloud sync
   // and must not touch the network when that feature (or strict offline) is
   // switched off.
   if (!isNetworkFeatureAllowed('cloudSync')) {
     throw new Error(networkBlockedMessage('cloudSync'))
+  }
+  const signal = () => {
+    if (!isNetworkFeatureAllowed('cloudSync')) {
+      throw new Error(networkBlockedMessage('cloudSync'))
+    }
+    return requestSignal?.(30_000) ?? AbortSignal.timeout(30_000)
   }
   // Same-origin route first (web build); direct endpoint as device fallback.
   const tryOrder: (() => Promise<Response>)[] = [
@@ -100,14 +107,14 @@ async function tokenFetch(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'token', params }),
-        signal: AbortSignal.timeout(30_000),
+        signal: signal(),
       }),
     () =>
       fetch(TOKEN_ENDPOINT, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams(params).toString(),
-        signal: AbortSignal.timeout(30_000),
+        signal: signal(),
       }),
   ]
   let lastError = 'Token exchange failed'
@@ -157,13 +164,13 @@ export async function refreshAccessToken(opts: {
   clientId: string
   clientSecret: string
   refreshToken: string
-}): Promise<TokenExchangeResult> {
+}, requestSignal?: (timeoutMs: number) => AbortSignal): Promise<TokenExchangeResult> {
   return tokenFetch({
     client_id: opts.clientId,
     client_secret: opts.clientSecret,
     refresh_token: opts.refreshToken,
     grant_type: 'refresh_token',
-  })
+  }, requestSignal)
 }
 
 /**
@@ -173,7 +180,8 @@ export async function refreshAccessToken(opts: {
  * callers must persist it.
  */
 export async function ensureFreshGdriveToken(
-  cfg: CloudSyncConfig
+  cfg: CloudSyncConfig,
+  requestSignal?: (timeoutMs: number) => AbortSignal
 ): Promise<CloudSyncConfig> {
   // Privacy Center: no refresh attempt while cloud sync (or strict offline)
   // is disabled. The provider request itself is also gated in cloud-sync.ts.
@@ -189,7 +197,7 @@ export async function ensureFreshGdriveToken(
       clientId: cfg.gdriveClientId,
       clientSecret: cfg.gdriveClientSecret,
       refreshToken: cfg.gdriveRefreshToken,
-    })
+    }, requestSignal)
     return {
       ...cfg,
       gdriveToken: out.accessToken,

@@ -30,6 +30,7 @@ import {
   recordMerge,
   sha256Text,
 } from '@/lib/archive/records'
+import { useT } from '@/lib/i18n'
 import { APP_VERSION } from '@/lib/version'
 import { recordTask } from '@/lib/archive/perf-log'
 import type { ArchiveWarning, DetectedTimestampFormat } from '@/lib/archive/types'
@@ -60,7 +61,7 @@ export interface ImportPanelProps {
   onImported?: (chatIds: string[]) => void
 }
 
-type Phase = 'idle' | 'choice' | 'preview' | 'running' | 'success' | 'error'
+type Phase = 'idle' | 'confirm-upload' | 'choice' | 'preview' | 'running' | 'success' | 'error'
 
 interface NdjsonEvent {
   type?: string
@@ -75,6 +76,8 @@ interface NdjsonEvent {
   kind?: string
   chatIds?: string[]
   count?: number
+  attachmentsAdded?: number
+  missingAttachments?: number
   message?: string
 }
 
@@ -198,7 +201,10 @@ export function ImportPanel({
   // server transport keeps the streaming /api/import/stream NDJSON flow.
   // (dataClient is the transport; local `data` shadows it inside import
   // closures as the parsed preview result — keep the two apart.)
-  const { mode, data: dataClient } = useData()
+  const { mode, modeResolved, data: dataClient } = useData()
+  const t = useT()
+  const [serverConsentFile, setServerConsentFile] = useState<File | null>(null)
+  const serverConsentRef = useRef<File | null>(null)
   const [phase, setPhase] = useState<Phase>('idle')
   const [fileName, setFileName] = useState('')
   const [chatTitle, setChatTitle] = useState('')
@@ -246,9 +252,13 @@ export function ImportPanel({
     ImportMergeCandidate[]
   >([])
   const [serverFile, setServerFile] = useState<File | null>(null)
+  const serverChoiceRef = useRef<File | null>(null)
   const [choiceTargetId, setChoiceTargetId] = useState<string>('__new__')
 
   const abortRef = useRef<AbortController | null>(null)
+  const savingImportRef = useRef(false)
+  const [savingImport, setSavingImport] = useState(false)
+  const [attachmentStats, setAttachmentStats] = useState<{ saved: number; missing: number } | null>(null)
   const importStartedRef = useRef(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const keyRef = useRef(0)
@@ -273,8 +283,12 @@ export function ImportPanel({
     setPreviewData(null)
     setMergeCandidates([])
     setMergeStats(null)
+    setAttachmentStats(null)
     setServerCandidates([])
     setServerFile(null)
+    serverChoiceRef.current = null
+    setServerConsentFile(null)
+    serverConsentRef.current = null
     setChoiceTargetId('__new__')
     stickRef.current = true
     runIdRef.current += 1
@@ -307,6 +321,8 @@ export function ImportPanel({
         kind: 'new' | 'merge'
         messagesAdded: number
         duplicatesSkipped: number
+      attachmentsAdded?: number
+      missingAttachments?: number
         warnings?: ArchiveWarning[]
         dateFormat?: DetectedTimestampFormat | null
         addedMessageIds?: string[]
@@ -348,8 +364,8 @@ export function ImportPanel({
         parserVersion: APP_VERSION,
         messagesAdded: opts.messagesAdded,
         duplicatesSkipped: opts.duplicatesSkipped,
-        attachmentsAdded: 0,
-        missingAttachments: 0,
+        attachmentsAdded: opts.attachmentsAdded ?? 0,
+        missingAttachments: opts.missingAttachments ?? 0,
         warnings: opts.warnings,
         dateFormat: opts.dateFormat,
         addedMessageIds: opts.addedMessageIds,
@@ -427,9 +443,10 @@ export function ImportPanel({
   const handleOpenChange = useCallback(
     (v: boolean) => {
       if (!v) {
+        if (savingImportRef.current) return
         if (phase === 'running') {
           abortRef.current?.abort()
-          toast.info('Import cancelled — partial data may have been saved.')
+          toast.info('Stopped the import request. Check your chats before retrying in case it already finished.')
         }
         reset()
       }
@@ -443,6 +460,7 @@ export function ImportPanel({
      * the user picks "Import as new chat" in the choice phase).
      */
     const runServerImport = (file: File) => {
+      const runId = runIdRef.current
       const controller = new AbortController()
       abortRef.current = controller
       const fd = new FormData()
@@ -460,11 +478,15 @@ export function ImportPanel({
           })
           await consumeImportStream(res, {
             onStart: (e) => {
+              if (controller.signal.aborted || runIdRef.current !== runId) return
               setTotal(e.messages ?? e.chats ?? null)
               setParsed(0)
             },
-            onProgress: (e) => setParsed(e.parsed ?? 0),
+            onProgress: (e) => {
+              if (!controller.signal.aborted && runIdRef.current === runId) setParsed(e.parsed ?? 0)
+            },
             onMessage: (e) => {
+              if (controller.signal.aborted || runIdRef.current !== runId) return
               if (e.chat) setChatTitle(e.chat)
               keyRef.current += 1
               const row: PreviewRow = {
@@ -482,8 +504,10 @@ export function ImportPanel({
               })
             },
             onDone: (e) => {
+              if (controller.signal.aborted || runIdRef.current !== runId) return
               const ids = e.chatIds ?? []
               const count = e.count ?? 0
+              setAttachmentStats({ saved: e.attachmentsAdded ?? 0, missing: e.missingAttachments ?? 0 })
               setChatIds(ids)
               setImportedCount(count)
               setPhase('success')
@@ -494,10 +518,13 @@ export function ImportPanel({
                 kind: 'new',
                 messagesAdded: count,
                 duplicatesSkipped: 0,
+                attachmentsAdded: e.attachmentsAdded,
+                missingAttachments: e.missingAttachments,
                 addedMessageIds: [],
               })
             },
             onError: (message) => {
+              if (controller.signal.aborted || runIdRef.current !== runId) return
               setErrorMsg(message)
               setPhase('error')
             },
@@ -519,6 +546,9 @@ export function ImportPanel({
      * indeterminate bar for the (usually small) merge delta.
      */
     const commitServerMerge = (file: File, target: ImportMergeCandidate) => {
+      if (savingImportRef.current) return
+      savingImportRef.current = true
+      setSavingImport(true)
       const runId = runIdRef.current
       setPhase('running')
       setStage(null)
@@ -588,28 +618,31 @@ export function ImportPanel({
             'Could not reach the import service. Check your connection and try again.'
           )
           setPhase('error')
+        } finally {
+          savingImportRef.current = false
+          setSavingImport(false)
         }
       })()
   }
 
   /** Choice phase → dispatch merge (JSON route) or plain stream. */
     const commitServerChoice = () => {
+      if (!modeResolved || mode !== 'server') return
       const file = serverFile
+      if (!file || serverChoiceRef.current !== file) return
+      serverChoiceRef.current = null
       const target =
         choiceTargetId === '__new__'
           ? null
           : serverCandidates.find((c) => c.id === choiceTargetId) ?? null
       setServerFile(null)
       setServerCandidates([])
-      if (!file) {
-        reset()
-        return
-      }
       if (target) commitServerMerge(file, target)
       else runServerImport(file)
   }
 
-  const startImport = (file: File) => {
+  const startImport = (file: File, serverConfirmed = false) => {
+      if (!modeResolved) return
       const isZip = /\.zip$/i.test(file.name)
       const isTxt = /\.txt$/i.test(file.name)
       if (!isZip && !isTxt) {
@@ -618,6 +651,13 @@ export function ImportPanel({
       }
       if (file.size > 400 * 1024 * 1024) {
         toast.error('File too large — the maximum size is 400 MB.')
+        return
+      }
+
+      if (mode === 'server' && !serverConfirmed) {
+        serverConsentRef.current = file
+        setServerConsentFile(file)
+        setPhase('confirm-upload')
         return
       }
 
@@ -648,6 +688,7 @@ export function ImportPanel({
           if (runIdRef.current !== runId) return
           if (candidates.length > 0) {
             setServerCandidates(candidates)
+            serverChoiceRef.current = file
             setServerFile(file)
             setChoiceTargetId('__new__')
             setPhase('choice')
@@ -768,7 +809,9 @@ export function ImportPanel({
    */
   const commitImport = useCallback(
     (selection: ImportSelection, mergeIntoChatId?: string) => {
-      if (!previewData || phase === 'running') return
+      if (!previewData || phase === 'running' || savingImportRef.current) return
+      savingImportRef.current = true
+      setSavingImport(true)
       setPhase('running')
       setStage('media')
       const runId = runIdRef.current
@@ -791,6 +834,7 @@ export function ImportPanel({
             },
           })
           if (runIdRef.current !== runId) return
+          setAttachmentStats({ saved: result.mediaFiles, missing: result.missingAttachments })
           setChatIds([result.chatId])
           setImportedCount(result.messages)
           setChatTitle(result.title)
@@ -835,6 +879,8 @@ export function ImportPanel({
             duplicatesSkipped: result.merged ? result.duplicatesSkipped : 0,
             warnings: parsed.warnings,
             dateFormat: parsed.detectedFormat,
+            attachmentsAdded: result.mediaFiles,
+            missingAttachments: result.missingAttachments,
             addedMessageIds: addedIds,
             preMergeMessageIds: safeBefore,
           })
@@ -848,6 +894,9 @@ export function ImportPanel({
                 : 'Import to this device failed. Please check the file and try again.'
           )
           setPhase('error')
+        } finally {
+          savingImportRef.current = false
+          setSavingImport(false)
         }
       })()
     },
@@ -855,13 +904,14 @@ export function ImportPanel({
   )
 
   const onPickFile = () => {
-    if (phase === 'running') return
+    if (!modeResolved || phase !== 'idle') return
     inputRef.current?.click()
   }
 
   const cancelImport = () => {
+    if (savingImportRef.current) return
     abortRef.current?.abort()
-    toast.info('Import cancelled — partial data may have been saved.')
+    toast.info('Stopped the import request. Check your chats before retrying in case it already finished.')
     reset()
   }
 
@@ -927,12 +977,43 @@ export function ImportPanel({
         onDrop={onDrop}
       >
         <DialogHeader>
-          <DialogTitle className="text-(--wa-text)">Import WhatsApp export</DialogTitle>
+          <DialogTitle className="text-(--wa-text)">{t('importDestination.title')}</DialogTitle>
           <DialogDescription className="text-(--wa-text-2)">
-            Add a chat you exported from WhatsApp — .zip with media, or a plain
-            .txt transcript.
+            {t('importDestination.description')}
           </DialogDescription>
         </DialogHeader>
+        <div className="space-y-1 rounded-xl border border-(--wa-line) px-3 py-2 text-sm">
+          <p className="font-medium">
+            {t(!modeResolved ? 'importDestination.resolving' : mode === 'device' ? 'importDestination.device' : 'importDestination.server')}
+          </p>
+          <a
+            href="https://github.com/Avithegod2010/WA-archiver/blob/main/docs/user-guide.md#1--export-your-chat-from-whatsapp"
+            target="_blank"
+            rel="noreferrer"
+            className="text-(--wa-accent-strong) underline"
+          >
+            {t('importDestination.guide')}
+          </a>
+        </div>
+        {phase === 'confirm-upload' && serverConsentFile && (
+          <div className="space-y-3 rounded-xl border border-(--wa-line) p-3">
+            <p className="font-medium">{t('importDestination.confirm')}</p>
+            <p dir="auto" className="break-all text-sm text-(--wa-text-2)">{serverConsentFile.name}</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="outline" onClick={reset}>{t('common.cancel')}</Button>
+              <Button
+                disabled={!modeResolved || mode !== 'server'}
+                onClick={() => {
+                  if (!modeResolved || mode !== 'server' || serverConsentRef.current !== serverConsentFile) return
+                  serverConsentRef.current = null
+                  startImport(serverConsentFile, true)
+                }}
+              >
+                {t('importDestination.upload')}
+              </Button>
+            </div>
+          </div>
+        )}
 
         <input
           ref={inputRef}
@@ -946,7 +1027,7 @@ export function ImportPanel({
           }}
         />
 
-        {phase === 'idle' && (
+        {phase === 'idle' && modeResolved && (
           <div
             role="button"
             tabIndex={0}
@@ -1269,12 +1350,13 @@ export function ImportPanel({
             </div>
             <div className="flex items-center justify-between gap-3">
               <span className="text-[11px] leading-snug text-(--wa-text-2)">
-                Cancel any time — messages already saved will stay.
+                {savingImport ? 'Saving this archive. Keep this screen open until it finishes.' : 'You can stop the request before it finishes.'}
               </span>
               <Button
                 type="button"
                 variant="outline"
                 onClick={cancelImport}
+                disabled={savingImport}
                 className="h-11 shrink-0 border-(--wa-line) text-(--wa-text) hover:bg-(--wa-row-hover)"
               >
                 Cancel
@@ -1302,6 +1384,14 @@ export function ImportPanel({
                 <p className="mt-0.5 text-sm text-(--wa-text-2)">
                   {mergeStats.duplicatesSkipped.toLocaleString()} duplicates
                   skipped
+                </p>
+              )}
+              {attachmentStats && (attachmentStats.saved > 0 || attachmentStats.missing > 0) && (
+                <p className="mt-1 text-sm text-(--wa-text-2)">
+                  {attachmentStats.saved.toLocaleString()} attachment files saved.
+                  {attachmentStats.missing > 0
+                    ? ' ' + attachmentStats.missing.toLocaleString() + ' attachment references were not included or could not be saved.'
+                    : ''}
                 </p>
               )}
               <p className="mt-1 text-sm text-(--wa-text-2)">

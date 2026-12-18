@@ -1,6 +1,7 @@
 /// <reference types="bun-types" />
 import { describe, expect, test } from 'bun:test'
-import { buildWhatsAppText, type ExportMessage } from '../export-text'
+import { buildWhatsAppText, transcriptToExportMessage, type ExportMessage } from '../export-text'
+import { verifyRoundTrip } from '../export-verify'
 import { parseWhatsAppText } from '../whatsapp-parser'
 
 const at = (d: number, h = 12, m = 0) => new Date(2024, 2, d, h, m)
@@ -76,5 +77,56 @@ describe('export → re-import round-trip', () => {
     expect(result.messages).toHaveLength(2)
     expect(result.messages[0].ts.getFullYear()).toBe(2021)
     expect(result.warnings.some((w) => w.code === 'date.year-inferred')).toBe(true)
+  })
+})
+
+describe('download bytes and verification', () => {
+  const row = {
+    ts: at(13, 9, 5).toISOString(),
+    sender: 'Alice',
+    body: 'A reply',
+    type: 'text',
+    mediaName: null,
+    edited: true,
+    scheduledFor: at(13, 9, 5).toISOString(),
+    reactions: { '👍': ['Bob'] },
+    replyTo: { sender: 'Bob', body: 'Original message' },
+  }
+
+  test('preserves supported transcript fields in emitted TXT bytes', async () => {
+    const messages = [transcriptToExportMessage(row)]
+    const download = new Blob([buildWhatsAppText(messages)], { type: 'text/plain;charset=utf-8' })
+    const bytes = await download.text()
+    expect(bytes).toContain('[Replied to Bob: Original message]')
+    expect(bytes).toContain('[Scheduled for 13/03/2024 09:05]')
+    expect(bytes).toContain('A reply (edited)')
+    expect(bytes).toContain('Bob: reacted 👍 to')
+    const report = verifyRoundTrip(messages, bytes)
+    expect(report.repliesTotal).toBe(1)
+    expect(report.repliesMatched).toBe(1)
+    expect(report.reactionsTotal).toBe(1)
+    expect(report.reactionsMatched).toBe(1)
+  })
+
+  test('does not certify missing metadata by rebuilding different text', () => {
+    const messages = [transcriptToExportMessage(row)]
+    const incomplete = buildWhatsAppText([{ ...messages[0], reactions: null, replyTo: null }])
+    const report = verifyRoundTrip(messages, incomplete)
+    expect(report.reactionsTotal).toBe(1)
+    expect(report.reactionsMatched).toBe(0)
+    expect(report.repliesTotal).toBe(1)
+    expect(report.repliesMatched).toBe(0)
+    expect(verifyRoundTrip(messages, '').typeMatched).toBe(0)
+    expect(verifyRoundTrip(messages, '').reactionsTotal).toBe(1)
+  })
+
+  test('reports document type loss instead of counting it as preserved', () => {
+    const messages = [transcriptToExportMessage({
+      ...row, type: 'document', body: '', reactions: null, replyTo: null,
+      scheduledFor: null, edited: false,
+    })]
+    const report = verifyRoundTrip(messages, buildWhatsAppText(messages))
+    expect(report.typeMatched).toBe(0)
+    expect(report.losses[0]?.type).toBe('document')
   })
 })

@@ -30,7 +30,7 @@
 
 - 📥 **You export** — In WhatsApp, open a chat → `⋮ → More → Export chat → with media`. You get a `.zip` (or `.txt`).
 - 💬 **You drop it in** — WA Archiver reads the export and shows it in a familiar, polished chat interface: bubbles, replies, reactions, photos, voice notes, documents, locations.
-- 🔒 **It stays yours** — Everything is stored in a local SQLite database on your own device. No server, no login, no telemetry. Optional AI features use *your own* key and talk straight to Google.
+- 🔒 **It stays yours** — Everything is stored in a local SQLite database on your own device. No server, no login, no telemetry. Optional AI features send selected input to your chosen provider only when you use them.
 
 > 💡 **No export at hand?** Click **Try demo chats** on first launch and explore a
 > fully-populated app in one second — no import needed.
@@ -252,10 +252,10 @@ CI does the same thing automatically — see
 
 ## 🧠 AI features (optional)
 
-The AI toolbox is **bring-your-own-key**: paste a free
-[Gemini API key](https://aistudio.google.com/apikey) in *Settings → AI* and
-requests go **directly from your device to Google** — never through any
-intermediary server. No key? Everything else keeps working.
+The AI toolbox is **bring-your-own-key**. In *Settings → AI*, choose
+Google Gemini, OpenAI, Anthropic, or OpenRouter and add your own key. When
+you use an AI action, its selected message text or other input, prompt, and API
+key are sent to the selected provider. No key? Everything else keeps working.
 
 | Tool | What it does |
 |---|---|
@@ -273,9 +273,11 @@ intermediary server. No key? Everything else keeps working.
   installs, OPFS-persisted SQLite on the Android app).
 - **No telemetry, analytics, ads or tracking.** A few optional features do
   reach the network: the daily GitHub Releases update check, link previews via
-  the app's own server, Gemini AI with your own key, cloud sync of encrypted
-  backups, the one-time ~45 MB voice-model download, and favicons/maps. Every
-  one can be disabled in Settings → Privacy & Security, including a strict
+  your self-hosted server, AI with your own provider key, encrypted cloud
+  backups, the one-time ~45 MB voice-model download, favicons/maps, and
+  self-hosted transcription. Link previews, external media/maps, and server
+  transcription start off unless you previously enabled them. Every feature
+  can be disabled in Settings → Privacy & Security, including a strict
   offline switch; self-hosted servers can set `WA_OFFLINE=1`.
 - App Lock is a 4–8 digit PIN verified server-side (your machine) with an
   httpOnly cookie session (Secure flag on HTTPS). PIN guessing is throttled
@@ -337,10 +339,11 @@ intermediary server. No key? Everything else keeps working.
 ## ❓ FAQ
 
 **Is my data uploaded anywhere?**
-No. Imports are parsed on your machine and stored in a local database. There is
-no telemetry; a few optional features can reach the network — AI (your key →
-Google), cloud sync of encrypted backups, link previews, update checks and the
-one-time voice-model download — all switchable in Settings → Privacy & Security.
+Device-mode imports stay on that device; server-mode imports go to your own
+self-hosted server. There is no telemetry. Optional actions can send selected
+input to your AI provider, encrypted backups to your cloud provider, or shared
+URLs to your own server for link previews. See [the privacy policy](PRIVACY.md)
+for what each control sends and where it goes.
 
 **Do I need a Gemini API key?**
 No — it's optional. Without a key, everything except the AI toolbox works fully

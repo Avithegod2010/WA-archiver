@@ -18,10 +18,10 @@
     "copy:wasm": "node scripts/copy-sql-wasm.mjs",
     "i18n:export": "bun scripts/i18n-export.ts",
     "i18n:import": "bun scripts/i18n-import.ts",
-    "test:security": "bun test --concurrency 1 src/lib/lock-security.test.ts src/lib/transfer-manual.test.ts src/lib/backup-crypto.test.ts src/lib/media-store.test.ts src/lib/link-preview-security.test.ts src/lib/backup-roundtrip.test.ts",
-    "test:archive": "bun test --concurrency 1 ./src/lib/archive",
-    "test:media": "bun test --concurrency 1 ./src/lib/media-intel ./src/lib/vaults ./src/lib/redaction",
-    "test:all": "bun run test:security && bun run test:archive && bun run test:media"
+    "test:security": "bun test --max-concurrency=1 --timeout=30000 src/lib/lock-security.test.ts src/lib/transfer-manual.test.ts src/lib/backup-crypto.test.ts src/lib/media-store.test.ts src/lib/link-preview-security.test.ts src/lib/backup-roundtrip.test.ts",
+    "test:archive": "bun test --max-concurrency=1 --timeout=30000 ./src/lib/archive",
+    "test:media": "bun test --max-concurrency=1 --timeout=30000 ./src/lib/media-intel ./src/lib/vaults ./src/lib/redaction",
+    "test:all": "bun test --max-concurrency=1 --timeout=30000 ./src"
   },
   "dependencies": {
     "@capacitor-community/sqlite": "^8.1.1",

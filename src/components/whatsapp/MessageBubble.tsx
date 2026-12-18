@@ -1028,16 +1028,27 @@ function ImageContent({
   return (
     <>
       <figure className="min-w-0 max-w-[280px]">
-        <img
-          src={src}
-          alt={msg.mediaName ?? 'Shared image'}
-          loading="lazy"
-          className="min-w-0 max-h-[320px] w-full cursor-zoom-in rounded-md object-cover"
+        <button
+          type="button"
+          aria-label={msg.mediaName ? 'Open image: ' + msg.mediaName : 'Open shared image'}
+          aria-haspopup="dialog"
+          className="block w-full cursor-zoom-in rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--wa-accent)"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') e.stopPropagation()
+          }}
           onClick={(e) => {
             e.stopPropagation()
+            e.currentTarget.focus({ preventScroll: true })
             setOpen(true)
           }}
-        />
+        >
+          <img
+            src={src}
+            alt=""
+            loading="lazy"
+            className="min-w-0 max-h-[320px] w-full rounded-md object-cover"
+          />
+        </button>
         {msg.body && (
           <figcaption className="mt-1 whitespace-pre-wrap">
             <LinkifiedText text={msg.body} query={highlight} regex={highlightRegex} />

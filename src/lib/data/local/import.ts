@@ -57,6 +57,8 @@ export interface LocalImportResult {
   title: string
   messages: number
   mediaFiles: number
+  /** Distinct requested attachment names missing from this import. */
+  missingAttachments: number
   participants: number
   isGroup: boolean
   /** B1: messages actually written (differs from `messages` when dedup drops rows). */
@@ -367,11 +369,19 @@ export async function commitDeviceImport(
       title: summary.title,
       messages: 0,
       mediaFiles: 0,
+      missingAttachments: 0,
       participants: parsed.participants.length,
       isGroup: parsed.isGroup,
       added: 0,
       duplicatesSkipped: 0,
       merged: true,
+    }
+  }
+
+  const wanted = new Set<string>()
+  for (const m of filtered) {
+    if (m.mediaName && (includeAudio || !isAudioName(m.mediaName))) {
+      wanted.add(m.mediaName.toLowerCase())
     }
   }
 
@@ -392,6 +402,7 @@ export async function commitDeviceImport(
       title: summary.title,
       messages: filtered.length,
       mediaFiles: 0,
+      missingAttachments: wanted.size,
       participants: parsed.participants.length,
       isGroup: parsed.isGroup,
       added,
@@ -436,28 +447,22 @@ export async function commitDeviceImport(
       })
   const chatId = mergeIntoChatId ?? createdChat!.id
 
+  const mediaMap = new Map<string, string>()
   try {
     // ---- media extraction (browser blobs → IndexedDB) --------------------
-    const wanted = new Set<string>()
-    for (const m of filtered) {
-      if (m.mediaName) wanted.add(m.mediaName.toLowerCase())
-    }
-
-    const mediaMap = new Map<string, string>()
     const candidates = fileEntries.filter(
       (f) => f.name !== txtName && !/\.txt$/i.test(f.name)
     )
     const chosen = candidates
-      .slice(0, MAX_MEDIA_FILES)
       .filter((f) => wanted.has((f.name.split('/').pop() ?? f.name).toLowerCase()))
+      .slice(0, MAX_MEDIA_FILES)
     report({ phase: 'media', processed: 0, total: chosen.length })
 
     let totalExtracted = 0
-    let mediaFileCount = 0
     for (let i = 0; i < chosen.length; i++) {
       const f = chosen[i]
       const base = f.name.split('/').pop() ?? f.name
-      if (!includeAudio && isAudioName(base)) continue
+      if ((!includeAudio && isAudioName(base)) || mediaMap.has(base.toLowerCase())) continue
       const declared = entrySize(f.entry)
       if (declared >= 0 && declared > MAX_ENTRY_BYTES) continue
       if (
@@ -473,7 +478,6 @@ export async function commitDeviceImport(
         if (totalExtracted > MAX_TOTAL_EXTRACT_BYTES) break
         const stored = await client.putMedia(chatId, base, blob)
         mediaMap.set(base.toLowerCase(), stored)
-        mediaFileCount++
       } catch {
         // Skip unreadable entries (same as the server import)
       }
@@ -499,12 +503,16 @@ export async function commitDeviceImport(
       mediaMap,
     })
 
+    const mediaFileCount = await client
+      .pruneUnreferencedImportMedia(chatId, [...mediaMap.values()])
+      .catch(() => 0)
     report({ phase: 'done', processed: 0, total: 0 })
     return {
       chatId,
       title: summary.title,
       messages: filtered.length,
       mediaFiles: mediaFileCount,
+      missingAttachments: wanted.size - mediaMap.size,
       participants: parsed.participants.length,
       isGroup: parsed.isGroup,
       added,
@@ -516,6 +524,8 @@ export async function commitDeviceImport(
     // B1: never delete an existing chat we were only merging INTO.
     if (!mergeIntoChatId) {
       await client.deleteChat(chatId).catch(() => undefined)
+    } else {
+      await client.pruneUnreferencedImportMedia(chatId, [...mediaMap.values()]).catch(() => undefined)
     }
     throw err
   }

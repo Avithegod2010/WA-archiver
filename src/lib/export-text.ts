@@ -1,3 +1,4 @@
+import type { TranscriptMessage } from './data/types'
 import { quoteSnippet } from './whatsapp-roundtrip'
 
 function pad(n: number): string {
@@ -18,6 +19,17 @@ export interface ExportMessage {
   reactions?: Record<string, string[]> | null
   /** Reply thread — re-exported as a `[Replied to Sender: quoted]` prefix. */
   replyTo?: { sender: string; body: string } | null
+}
+
+/** Preserve all TXT-supported fields from the shared transcript DTO. */
+export function transcriptToExportMessage(row: TranscriptMessage): ExportMessage {
+  const date = new Date(row.ts)
+  const scheduled = row.scheduledFor ? new Date(row.scheduledFor) : null
+  return {
+    ...row,
+    ts: Number.isNaN(date.getTime()) ? new Date(0) : date,
+    scheduledFor: scheduled && !Number.isNaN(scheduled.getTime()) ? scheduled : null,
+  }
 }
 
 const FALLBACK_LABELS: Record<string, string> = {
@@ -91,11 +103,13 @@ export function buildWhatsAppText(messages: ExportMessage[]): string {
     if (m.scheduledFor && !isNaN(m.scheduledFor.getTime())) {
       body = `[Scheduled for ${pad(m.scheduledFor.getDate())}/${pad(m.scheduledFor.getMonth() + 1)}/${m.scheduledFor.getFullYear()} ${pad(m.scheduledFor.getHours())}:${pad(m.scheduledFor.getMinutes())}] ${body}`
     }
+    if (m.edited) body += ' (edited)'
+    // Re-import removes the reply prefix before linking a reaction.
+    const target = body.replace(/\s*\n\s*/g, ' ').trim().slice(0, 160)
     if (m.replyTo?.sender) {
       const quote = quoteSnippet(m.replyTo.body || '', 200)
       body = `[Replied to ${m.replyTo.sender.slice(0, 100)}: ${quote}]\n${body}`
     }
-    if (m.edited) body += ' (edited)'
     const bodyLines = body.split('\n')
     const first = m.sender
       ? `${ts} - ${m.sender}: ${bodyLines[0]}`
@@ -105,13 +119,11 @@ export function buildWhatsAppText(messages: ExportMessage[]): string {
     // Reactions → separate rows in the REAL WhatsApp Android format
     // ("ts - Alice: reacted 👍 to \"body\"") so the parser folds them back
     // onto this message on import (see whatsapp-roundtrip.ts). The target
-    // snippet is taken from the FINAL decorated body (scheduled prefix /
-    // reply quote / "(edited)" suffix included) so the linker's
-    // startsWith match works on re-parse.
+    // snippet matches the re-parsed body without the resolved reply quote.
+    // Do not append an ellipsis: the parser matches an actual prefix.
     for (const [emoji, senders] of Object.entries(m.reactions ?? {})) {
       for (const by of senders) {
         if (!by) continue
-        const target = quoteSnippet(body, 160)
         lines.push(`${ts} - ${by}: reacted ${emoji || '👍'} to "${target}"`)
       }
     }

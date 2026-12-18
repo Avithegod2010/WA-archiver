@@ -162,21 +162,24 @@ function previewText(type: string, body: string, mediaName: string | null): stri
  * Recompute aggregate fields (counts, first/last, preview) for a chat from
  * its messages. Used after local edits: send / delete / forward.
  */
-export async function refreshChatAggregates(chatId: string): Promise<void> {
+export async function refreshChatAggregates(
+  chatId: string,
+  store: Pick<typeof db, 'chat' | 'message'> = db
+): Promise<void> {
   const [messageCount, mediaCount, first, last] = await Promise.all([
-    db.message.count({ where: { chatId } }),
+    store.message.count({ where: { chatId } }),
     // Media-typed messages, files or not: a photo that wasn't included in
     // the export is still a photo message (the gallery shows its
     // "not in export" tile). Keeps re-aggregates in sync with imports and
     // with synthetic/demo media.
-    db.message.count({
+    store.message.count({
       where: { chatId, type: { in: [...MEDIA_TYPES] } },
     }),
-    db.message.findFirst({ where: { chatId }, orderBy: { idx: 'asc' } }),
-    db.message.findFirst({ where: { chatId }, orderBy: { idx: 'desc' } }),
+    store.message.findFirst({ where: { chatId }, orderBy: { idx: 'asc' } }),
+    store.message.findFirst({ where: { chatId }, orderBy: { idx: 'desc' } }),
   ])
   const saved = chatId === SAVED_CHAT_ID
-  await db.chat.update({
+  await store.chat.update({
     where: { id: chatId },
     data: {
       messageCount,
