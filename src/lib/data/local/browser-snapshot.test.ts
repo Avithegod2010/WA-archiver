@@ -32,13 +32,16 @@ test('discard waits for a failing in-flight save without saving queued changes',
   let writes = 0
   const write = () => { writes++; return gate }
   const active = flush.flush(write)
-  const reported = expect(active).rejects.toThrow('fixture write failure')
+  // Observe without asking Bun's rejection matcher to wait before triggering the failure.
+  const reported = active.catch((error: unknown) => error)
   await Promise.resolve()
   flush.markChanged()
   const discard = flush.discard()
   fail(new Error('fixture write failure'))
   await discard
-  await reported
+  const error = await reported
+  expect(error).toBeInstanceOf(Error)
+  expect((error as Error).message).toBe('fixture write failure')
   await flush.flush(write)
   expect(writes).toBe(1)
   expect(flush.isDirty()).toBe(false)
