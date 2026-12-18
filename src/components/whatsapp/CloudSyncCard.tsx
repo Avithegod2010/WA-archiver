@@ -79,7 +79,9 @@ import {
   proxyAvailable,
   pullEnvelopeText,
   pullFromCloud,
+  prepareManualCloudPush,
   pushToCloud,
+  recordCloudSyncResult,
   saveCloudSyncConfig,
   testCloudConnection,
   type CloudProvider,
@@ -376,14 +378,33 @@ export function CloudSyncCard({
     await onRefreshChats?.()
   }
 
-  const persist = (cfg: CloudSyncConfig) => {
-    const next = saveCloudSyncConfig(cfg)
+  const mirrorSavedConfig = (next: CloudSyncConfig | null) => {
     setSavedCfg(next)
-    setAutoPush(next.autoPush === true)
+    setAutoPush(next?.autoPush === true)
+  }
+
+  const revokeAutoPushForSelectionEdit = () => {
+    if (!getCloudSyncConfig()?.autoPush) return
+    try {
+      mirrorSavedConfig(disableCloudAutoPush())
+      toast.info('Auto-push is off. Turn it on again to approve the new chat selection.')
+    } catch {
+      mirrorSavedConfig(getCloudSyncConfig())
+      toast.error('Auto-push stopped for this session, but the change could not be saved.')
+    }
   }
 
   // Keep the local "saved" mirror fresh without re-reading storage on render.
   const [savedCfg, setSavedCfg] = useState<CloudSyncConfig | null>(saved)
+  useEffect(() => {
+    const refresh = () => {
+      const current = getCloudSyncConfig()
+      setSavedCfg(current)
+      setAutoPush(current?.autoPush === true)
+    }
+    window.addEventListener('storage', refresh)
+    return () => window.removeEventListener('storage', refresh)
+  }, [])
 
   const doTest = async () => {
     if (busy || !fieldsOk) return
@@ -398,14 +419,17 @@ export function CloudSyncCard({
   }
 
   const doPush = async () => {
-    if (busy || !fieldsOk || !pwOk) return
+    if (busy || !fieldsOk || !pwOk || (syncSelectedOnly && !syncChatIds.length)) return
     setBusy('push')
     try {
-      const cfg = await freshConfig()
+      const prepared = prepareManualCloudPush(currentConfig(), passphrase)
+      mirrorSavedConfig(prepared)
+      const expected = getCloudSyncConfig()
+      const cfg = await ensureFreshGdriveToken(prepared)
       const blob = await data.exportBackup()
       const json = filterBackupJson(await blob.text(), cfg)
       const at = await pushToCloud(cfg, json, passphrase, { history: true })
-      persist({ ...cfg, lastPushAt: at })
+      mirrorSavedConfig(recordCloudSyncResult(expected, cfg, { lastPushAt: at }))
       setLastPush(at)
       writeLastBackupAt()
       toast.success(
@@ -415,6 +439,7 @@ export function CloudSyncCard({
       )
       setPassphrase('')
     } catch (err) {
+      mirrorSavedConfig(getCloudSyncConfig())
       toast.error(err instanceof Error ? err.message : 'Push failed')
     } finally {
       setBusy(null)
@@ -425,11 +450,12 @@ export function CloudSyncCard({
     if (busy || !fieldsOk || !pwOk) return
     setBusy('pull')
     try {
+      const expected = getCloudSyncConfig()
       const cfg = await freshConfig()
       const json = await pullFromCloud(cfg, passphrase)
       await restoreJson(json)
       const at = Date.now()
-      persist({ ...cfg, lastPullAt: at })
+      mirrorSavedConfig(recordCloudSyncResult(expected, cfg, { lastPullAt: at }))
       setLastPull(at)
       writeLastBackupAt()
       setPassphrase('')
@@ -538,7 +564,6 @@ export function CloudSyncCard({
       setPassphrase('')
       if (restFromLive) {
         const at = Date.now()
-        persist({ ...(await freshConfig()), lastPullAt: at })
         setLastPull(at)
         writeLastBackupAt()
       }
@@ -590,8 +615,6 @@ export function CloudSyncCard({
       }
       await restoreJson(json)
       const at = Date.now()
-      const cfg = await freshConfig()
-      persist({ ...cfg, lastPullAt: at })
       setLastPull(at)
       writeLastBackupAt()
       setPassphrase('')
@@ -1021,6 +1044,7 @@ export function CloudSyncCard({
           <Switch
             id="cloud-autopush"
             checked={autoPush}
+            disabled={busy !== null && !autoPush}
             onCheckedChange={(v) => {
               if (!v) {
                 setAutoPush(false)
@@ -1037,10 +1061,14 @@ export function CloudSyncCard({
                 toast.error('Configure the cloud destination and enter the encryption passphrase first')
                 return
               }
+              if (syncSelectedOnly && !syncChatIds.length) {
+                toast.error('Select at least one chat before enabling selected-only Auto-push')
+                return
+              }
               try {
-                setSavedCfg(enableCloudAutoPush(currentConfig(), passphrase))
-                setAutoPush(true)
-                toast.success('Auto-push on — the encrypted backup updates after import or export.')
+                const next = enableCloudAutoPush(currentConfig(), passphrase)
+                mirrorSavedConfig(next)
+                if (next.autoPush) toast.success('Auto-push on — the encrypted backup updates after import or export.')
               } catch {
                 toast.error(!isNetworkFeatureAllowed('cloudSync')
                   ? networkBlockedMessage('cloudSync')
@@ -1120,6 +1148,7 @@ export function CloudSyncCard({
             id="cloud-selective"
             checked={syncSelectedOnly}
             onCheckedChange={(v) => {
+              revokeAutoPushForSelectionEdit()
               setSyncSelectedOnly(v)
               if (v) setSelectOpen(true)
             }}
@@ -1156,13 +1185,14 @@ export function CloudSyncCard({
                       <input
                         type="checkbox"
                         checked={checked}
-                        onChange={() =>
+                        onChange={() => {
+                          revokeAutoPushForSelectionEdit()
                           setSyncChatIds((prev) =>
                             checked
                               ? prev.filter((x) => x !== c.id)
                               : [...prev, c.id]
                           )
-                        }
+                        }}
                         className="h-3.5 w-3.5 accent-(--wa-accent)"
                         aria-label={c.title}
                       />
@@ -1180,7 +1210,7 @@ export function CloudSyncCard({
             <p className="text-[10.5px] leading-snug text-(--wa-text-2)">
               {syncChatIds.length > 0
                 ? `Only ${syncChatIds.length} chat${syncChatIds.length === 1 ? '' : 's'} will be encrypted into the envelope — pushes stay small.`
-                : 'No chats selected yet — with an empty selection EVERYTHING syncs.'}
+                : 'Select at least one chat before uploading a selected-only backup.'}
             </p>
           </div>
         )}
@@ -1206,9 +1236,9 @@ export function CloudSyncCard({
           variant="outline"
           size="sm"
           onClick={() => void doPush()}
-          disabled={busy !== null || !fieldsOk || !pwOk}
+          disabled={busy !== null || !fieldsOk || !pwOk || (syncSelectedOnly && !syncChatIds.length)}
           className="gap-1.5"
-          title="Encrypt + upload all chats to the cloud file"
+          title={syncSelectedOnly ? 'Encrypt and upload the selected chats' : 'Encrypt and upload all chats'}
         >
           {busy === 'push' ? (
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden />

@@ -46,7 +46,11 @@ export class NativeDriver {
     return operation
   }
 
-  constructor(private readonly fileName: string) {}
+  private readonly fileName: string
+
+  constructor(fileName: string) {
+    this.fileName = fileName
+  }
 
   get isOpen(): boolean {
     return this.db !== null
@@ -55,15 +59,14 @@ export class NativeDriver {
   /** Open (idempotent) and set safe defaults. */
   async open(): Promise<void> {
     if (this.db) return
-    const connection = await conn.createConnection(
-      this.fileName,
-      false,
-      'no-encryption',
-      1,
-      false
-    )
+    // A failed native close can leave both plugin registries intact.
+    // Reuse that handle instead of overwriting it when the engine retries.
+    const registered = (await conn.isConnection(this.fileName, false)).result
+    const connection = registered
+      ? await conn.retrieveConnection(this.fileName, false)
+      : await conn.createConnection(this.fileName, false, 'no-encryption', 1, false)
     try {
-      await connection.open()
+      if (!(await connection.isDBOpen()).result) await connection.open()
       await connection.execute('PRAGMA foreign_keys = ON;', false)
       this.db = connection
     } catch (error) {
@@ -155,7 +158,12 @@ export class NativeDriver {
           tables.push({
             name,
             schema: columns.map((column) => ({ column })),
-            values: rows.map((row) => columns.map((column) => row[column] ?? null)),
+            values: rows.map((row) => columns.map((column) => {
+              if (!Object.prototype.hasOwnProperty.call(row, column) || row[column] === undefined) {
+                throw new Error('Incomplete native SQLite result row')
+              }
+              return row[column]
+            })),
           })
         }
         const bytes = encodeNativeSnapshot({
@@ -193,7 +201,15 @@ export class NativeDriver {
   async deletePersisted(): Promise<void> {
     await this.exclusive(async () => {
       if (!this.db) throw new Error('Native database is not open')
-      await this.db.delete()
+      try {
+        await this.db.delete()
+      } catch (error) {
+        // Android closes its handle before unlinking, but leaves the
+        // connection registered even if unlinking fails. Release it before
+        // LocalEngine reopens the retained file; preserve the deletion error.
+        await this.closeConnection().catch(() => undefined)
+        throw error
+      }
       await this.closeConnection()
     })
   }

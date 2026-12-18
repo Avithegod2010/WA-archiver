@@ -6,7 +6,9 @@ import {
   enableCloudAutoPush,
   forgetCloudSyncConfig,
   getCloudSyncConfig,
+  prepareManualCloudPush,
   pushToCloud,
+  recordCloudSyncResult,
   saveCloudSyncConfig,
   type CloudSyncConfig,
 } from './cloud-sync'
@@ -18,6 +20,7 @@ import {
 } from './privacy-settings'
 
 const configKey = 'wa-viewer:cloud-sync'
+const consentKey = 'wa-viewer:cloud-sync-consent'
 const passphrase = 'mock-only-passphrase'
 const cfg: CloudSyncConfig = {
   url: 'https://storage.example.test/archive',
@@ -31,6 +34,7 @@ let localStorage: Map<string, string>
 let fakeWindow: EventTarget
 let sent: Array<{ body: Record<string, unknown>; signal?: AbortSignal | null }>
 let failWrites: boolean
+let onConfigWrite: (() => void) | undefined
 
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
 const originalFetch = globalThis.fetch
@@ -39,11 +43,13 @@ beforeEach(() => {
   localStorage = new Map()
   sent = []
   failWrites = false
+  onConfigWrite = undefined
   fakeWindow = Object.assign(new EventTarget(), {
     localStorage: {
       getItem: (key: string) => localStorage.get(key) ?? null,
       setItem: (key: string, value: string) => {
         if (failWrites) throw new Error('mock storage quota')
+        if (key === configKey) onConfigWrite?.()
         localStorage.set(key, value)
       },
       removeItem: (key: string) => localStorage.delete(key),
@@ -111,13 +117,13 @@ describe('cloud sync consent', () => {
   })
 
   test('a cross-tab off event stops a queued upload and cannot be overwritten', async () => {
-    const saved = enableCloudAutoPush(cfg, passphrase)
+    enableCloudAutoPush(cfg, passphrase)
     let complete!: (blob: Blob) => void
     const pending = autoPushIfEnabled({
       exportBackup: () => new Promise<Blob>((resolve) => { complete = resolve }),
     })
     // Simulate the browser storage update made by the other tab.
-    localStorage.set(configKey, JSON.stringify({ ...saved, autoPush: false, syncPassphrase: undefined }))
+    localStorage.set(consentKey, 'null')
     fakeWindow.dispatchEvent(new Event('storage'))
     complete(await backup())
     expect(await pending).toEqual({ pushed: false })
@@ -164,6 +170,75 @@ describe('cloud sync consent', () => {
     expect(await autoPushIfEnabled({ exportBackup: backup })).toEqual({ pushed: true })
     expect(sent).toHaveLength(1)
     expect(getCloudSyncConfig()?.lastPushAt).toBeGreaterThan(0)
+  })
+
+  test('manual key change revokes Auto-push before starting and stays off on failure', async () => {
+    const old = enableCloudAutoPush(cfg, passphrase)
+    let complete!: (blob: Blob) => void
+    const queued = autoPushIfEnabled({
+      exportBackup: () => new Promise<Blob>((resolve) => { complete = resolve }),
+    })
+    const manual = prepareManualCloudPush(cfg, 'replacement-mock-passphrase')
+    expect(manual.autoPush).toBe(false)
+    complete(await backup())
+    expect(await queued).toEqual({ pushed: false })
+    expect(sent).toHaveLength(0)
+    globalThis.fetch = (async () => Response.json({ ok: false, status: 500 })) as typeof fetch
+    await expect(pushToCloud(manual, '{"chats":[]}', 'replacement-mock-passphrase')).rejects.toThrow()
+    saveCloudSyncConfig(old)
+    expect(getCloudSyncConfig()?.autoPush).toBe(false)
+    expect(JSON.parse(localStorage.get(configKey)!)).not.toHaveProperty('syncPassphrase')
+  })
+
+  test('a new identical cross-tab opt-in does not revive an old job', async () => {
+    const initial = enableCloudAutoPush(cfg, passphrase)
+    let complete!: (blob: Blob) => void
+    const queued = autoPushIfEnabled({
+      exportBackup: () => new Promise<Blob>((resolve) => { complete = resolve }),
+    })
+    localStorage.set(consentKey, JSON.stringify({ id: 'different-opt-in', passphrase }))
+    localStorage.set(configKey, JSON.stringify({
+      ...initial, autoPushConsentId: 'different-opt-in', autoPush: false, syncPassphrase: undefined,
+    }))
+    expect(getCloudSyncConfig()?.autoPush).toBe(true)
+    complete(await backup())
+    expect(await queued).toEqual({ pushed: false })
+    expect(sent).toHaveLength(0)
+  })
+
+  test('a revoke during a stale settings write cannot resurrect consent', () => {
+    const saved = enableCloudAutoPush(cfg, passphrase)
+    onConfigWrite = () => localStorage.set(consentKey, 'null')
+    saveCloudSyncConfig({ ...saved, lastPushAt: 123 })
+    expect(getCloudSyncConfig()?.autoPush).toBe(false)
+    expect(getCloudSyncConfig()?.syncPassphrase).toBe('')
+    expect(localStorage.get(consentKey)).toBe('null')
+  })
+
+  test('an async result never overwrites a newer destination and consent', () => {
+    enableCloudAutoPush(cfg, passphrase)
+    const expected = getCloudSyncConfig()
+    const newCfg = { ...cfg, url: 'https://other.example.test/archive' }
+    enableCloudAutoPush(newCfg, 'new-mock-passphrase')
+    recordCloudSyncResult(expected, cfg, { lastPushAt: 123 })
+    expect(getCloudSyncConfig()).toMatchObject({
+      url: newCfg.url,
+      autoPush: true,
+      syncPassphrase: 'new-mock-passphrase',
+    })
+    expect(getCloudSyncConfig()?.lastPushAt).toBeUndefined()
+  })
+
+  test('selected-only Auto-push refuses empty or unusable selections without a request', async () => {
+    expect(() => enableCloudAutoPush({ ...cfg, syncSelectedOnly: true }, passphrase)).toThrow()
+    enableCloudAutoPush({ ...cfg, syncSelectedOnly: true, syncChatIds: ['selected'] }, passphrase)
+    for (const json of ['malformed JSON', '{"chats":[{"id":"not-selected"}]}']) {
+      const result = await autoPushIfEnabled({
+        exportBackup: async () => new Blob([json]),
+      })
+      expect(result.pushed).toBe(false)
+    }
+    expect(sent).toHaveLength(0)
   })
 
   test('the cloud privacy switch prevents manual and automatic provider requests', async () => {

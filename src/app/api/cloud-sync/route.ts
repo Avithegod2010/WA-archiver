@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { combineAbortSignals, requestTimeoutSignal } from '@/lib/request-signals'
 import { assertAppUnlocked } from '@/lib/server-lock'
 import {
   S3_MULTIPART_THRESHOLD,
@@ -117,9 +118,12 @@ function s3Key(b: Body, file: string): string {
   return `${withSlash}${file.replace(/^\/+/, '')}`
 }
 
+type RequestSignal = (timeoutMs: number) => AbortSignal
+
 async function s3Action(
   b: Body,
-  action: Action
+  action: Action,
+  requestSignal: RequestSignal
 ): Promise<NextResponse> {
   const baseUrl = s3BucketUrl({
     accessKeyId: b.s3AccessKey ?? '',
@@ -140,6 +144,7 @@ async function s3Action(
           endpoint: b.s3Endpoint || undefined,
         },
         {
+          requestSignal,
           method: 'GET',
           baseUrl,
           key: '',
@@ -162,7 +167,7 @@ async function s3Action(
             bucket: b.s3Bucket ?? '',
             endpoint: b.s3Endpoint || undefined,
           },
-          { key: s3Key(b, b.target ?? b.filename ?? ''), payload: b.payload ?? '' }
+          { requestSignal, key: s3Key(b, b.target ?? b.filename ?? ''), payload: b.payload ?? '' }
         )
         return NextResponse.json({ ok: true, status: 200 })
       } catch (err) {
@@ -186,6 +191,7 @@ async function s3Action(
         endpoint: b.s3Endpoint || undefined,
       },
       {
+        requestSignal,
         method,
         baseUrl,
         key: s3Key(b, b.target ?? b.filename ?? ''),
@@ -223,10 +229,10 @@ function gdriveQuery(b: Body, name: string): string {
   return q
 }
 
-async function gdriveFindId(b: Body, name: string): Promise<string | null> {
+async function gdriveFindId(b: Body, name: string, requestSignal: RequestSignal): Promise<string | null> {
   const res = await fetch(
     `${GDRIVE_API}/files?q=${encodeURIComponent(gdriveQuery(b, name))}&fields=files(id,name)&pageSize=5&spaces=drive`,
-    { headers: gdriveHeaders(b), signal: AbortSignal.timeout(55_000) }
+    { headers: gdriveHeaders(b), signal: requestSignal(55_000) }
   )
   if (!res.ok) return null
   const data = (await res.json().catch(() => null)) as {
@@ -237,7 +243,8 @@ async function gdriveFindId(b: Body, name: string): Promise<string | null> {
 
 async function gdriveAction(
   b: Body,
-  action: Action
+  action: Action,
+  requestSignal: RequestSignal
 ): Promise<NextResponse> {
   if (!b.gdriveToken) {
     return NextResponse.json({
@@ -250,17 +257,17 @@ async function gdriveAction(
     if (action === 'test') {
       const res = await fetch(`${GDRIVE_API}/about?fields=user`, {
         headers: gdriveHeaders(b),
-        signal: AbortSignal.timeout(55_000),
+        signal: requestSignal(55_000),
       })
       return NextResponse.json({ ok: res.ok, status: res.status })
     }
     if (action === 'delete') {
-      const id = await gdriveFindId(b, target)
+      const id = await gdriveFindId(b, target, requestSignal)
       if (!id) return NextResponse.json({ ok: true, status: 204 })
       const res = await fetch(`${GDRIVE_API}/files/${id}`, {
         method: 'DELETE',
         headers: gdriveHeaders(b),
-        signal: AbortSignal.timeout(55_000),
+        signal: requestSignal(55_000),
       })
       return NextResponse.json({ ok: res.ok || res.status === 204, status: res.status })
     }
@@ -276,7 +283,7 @@ async function gdriveAction(
         .join(' and ')
       const res = await fetch(
         `${GDRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(name)&pageSize=100&spaces=drive`,
-        { headers: gdriveHeaders(b), signal: AbortSignal.timeout(55_000) }
+        { headers: gdriveHeaders(b), signal: requestSignal(55_000) }
       )
       const data = (await res.json().catch(() => null)) as {
         files?: { name: string }[]
@@ -288,7 +295,7 @@ async function gdriveAction(
       })
     }
     if (action === 'push') {
-      const id = await gdriveFindId(b, target)
+      const id = await gdriveFindId(b, target, requestSignal)
       if (id) {
         const res = await fetch(
           `${GDRIVE_UPLOAD}/files/${id}?uploadType=media`,
@@ -299,7 +306,7 @@ async function gdriveAction(
               'Content-Type': 'application/json',
             },
             body: b.payload,
-            signal: AbortSignal.timeout(55_000),
+            signal: requestSignal(55_000),
           }
         )
         return NextResponse.json({ ok: res.ok, status: res.status })
@@ -316,12 +323,12 @@ async function gdriveAction(
         method: 'POST',
         headers: gdriveHeaders(b),
         body: form,
-        signal: AbortSignal.timeout(55_000),
+        signal: requestSignal(55_000),
       })
       return NextResponse.json({ ok: res.ok, status: res.status })
     }
     // pull
-    const id = await gdriveFindId(b, target)
+    const id = await gdriveFindId(b, target, requestSignal)
     if (!id) {
       return NextResponse.json({
         ok: false,
@@ -331,7 +338,7 @@ async function gdriveAction(
     }
     const res = await fetch(`${GDRIVE_API}/files/${id}?alt=media`, {
       headers: gdriveHeaders(b),
-      signal: AbortSignal.timeout(55_000),
+      signal: requestSignal(55_000),
     })
     const text = await res.text().catch(() => '')
     return NextResponse.json({ ok: res.ok, status: res.status, text })
@@ -393,8 +400,12 @@ export async function POST(req: NextRequest) {
 
   const provider = body.provider === 'gdrive' || body.provider === 's3' ? body.provider : 'webdav'
 
-  if (provider === 's3') return s3Action(body, action as Action)
-  if (provider === 'gdrive') return gdriveAction(body, action as Action)
+  // Propagate client cancellation where the runtime reports disconnects.
+  // A provider that already committed a request cannot be rolled back here.
+  const requestSignal: RequestSignal = (ms) =>
+    combineAbortSignals(req.signal, requestTimeoutSignal(ms))
+  if (provider === 's3') return s3Action(body, action as Action, requestSignal)
+  if (provider === 'gdrive') return gdriveAction(body, action as Action, requestSignal)
 
   // ---- WebDAV (default) ----
   if (typeof body.username !== 'string' || typeof body.password !== 'string') {
@@ -419,7 +430,7 @@ export async function POST(req: NextRequest) {
       method: davMethod(action as Action),
       headers: davHeaders(body, action as Action),
       body: action === 'push' ? body.payload : undefined,
-      signal: AbortSignal.timeout(85_000),
+      signal: requestSignal(85_000),
       redirect: 'follow',
     })
     const text =

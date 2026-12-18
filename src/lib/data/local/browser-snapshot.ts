@@ -32,22 +32,33 @@ export class SnapshotFlush {
   private changed = 0
   private persisted = 0
   private active: Promise<void> | null = null
+  private discarded = false
 
   markChanged(): void { this.changed++ }
   isDirty(): boolean { return this.changed !== this.persisted }
 
   flush(write: () => Promise<void>): Promise<void> {
     if (this.active) return this.active
-    if (!this.isDirty()) return Promise.resolve()
-    this.active = this.drain(write).finally(() => { this.active = null })
+    if (this.discarded || !this.isDirty()) return Promise.resolve()
+    // Defer the start so active is installed before user code can re-enter.
+    this.active = Promise.resolve().then(async () => {
+      try {
+        while (!this.discarded && this.isDirty()) {
+          const now = this.changed
+          await write()
+          this.persisted = now
+        }
+      } finally {
+        // Release atomically with the last dirty check, before settling the promise.
+        this.active = null
+      }
+    })
     return this.active
   }
 
-  private async drain(write: () => Promise<void>): Promise<void> {
-    while (this.isDirty()) {
-      const now = this.changed
-      await write()
-      this.persisted = now
-    }
+  async discard(): Promise<void> {
+    this.discarded = true
+    await this.active?.catch(() => undefined)
+    this.persisted = this.changed
   }
 }

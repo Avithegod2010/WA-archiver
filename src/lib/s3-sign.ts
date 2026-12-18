@@ -1,3 +1,4 @@
+import { requestTimeoutSignal } from './request-signals'
 /**
  * AWS Signature V4 (SigV4) signer for the S3 storage adapter.
  *
@@ -154,7 +155,7 @@ export async function s3SignedFetch(
           : {}),
     },
     body: opts.body as BodyInit | undefined,
-    signal: opts.requestSignal?.(120_000) ?? AbortSignal.timeout(120_000),
+    signal: opts.requestSignal?.(120_000) ?? requestTimeoutSignal(120_000),
   })
 }
 
@@ -269,9 +270,10 @@ export async function s3MultipartUploadStrings(
       )
     }
   } catch (err) {
-    // Never leave orphan parts behind.
+    // Best-effort teardown of this known upload ID only. An already-aborted
+    // upload signal would suppress cleanup; give DELETE its own short budget.
     await s3SignedFetch(creds, {
-      requestSignal: opts.requestSignal,
+      requestSignal: () => requestTimeoutSignal(5_000),
       method: 'DELETE',
       baseUrl,
       key: opts.key,

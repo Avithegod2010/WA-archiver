@@ -15,7 +15,7 @@
  */
 
 import { parseWhatsAppText, type MessageType } from './whatsapp-parser'
-import type { ExportMessage } from './export-text'
+import { exportReplyQuote, type ExportMessage } from './export-text'
 
 /** Re-parsed types that count as a preserved message type. */
 const MEDIA_FAMILY: MessageType[] = [
@@ -124,30 +124,28 @@ export function verifyRoundTrip(messages: ExportMessage[], text: string): RoundT
 
     reactionsTotal += reactionCount(src)
     if (src.replyTo?.sender) repliesTotal++
-    if (i < n && expectedTypes(key).includes(reparsed)) {
+    // A type can be lossy even when its quote and reactions survive.
+    if (i < n) {
       const srcReactions = src.reactions ?? null
       if (srcReactions && reactionCount(src) > 0) {
         const back = parsed[i].reactions ?? null
         if (back) {
           for (const [emoji, senders] of Object.entries(srcReactions)) {
-            const got = back[emoji] ?? []
+            const got = [...(back[emoji || '👍'] ?? [])]
             for (const by of senders) {
-              if (got.includes(by)) reactionsMatched++
+              const idx = got.indexOf(by)
+              if (idx >= 0) {
+                reactionsMatched++
+                got.splice(idx, 1)
+              }
             }
           }
         }
       }
       if (src.replyTo?.sender) {
         const q = parsed[i].replyQuote ?? null
-        if (
-          q &&
-          q.sender === src.replyTo.sender &&
-          (src.replyTo.body || '')
-            .replace(/\s*\n\s*/g, ' ')
-            .trim()
-            .toLowerCase()
-            .startsWith(q.body.toLowerCase().slice(0, 40))
-        ) {
+        const expected = exportReplyQuote(src.replyTo)
+        if (q && q.sender === expected.sender && q.body === expected.body.trim()) {
           repliesMatched++
         }
       }

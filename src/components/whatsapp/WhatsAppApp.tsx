@@ -946,6 +946,7 @@ function WhatsAppAppInner() {
                     error?: string
                     messages?: number
                     mediaFiles?: number
+                    missingAttachments?: number
                     chatId?: string
                     merged?: boolean
                     added?: number
@@ -957,6 +958,7 @@ function WhatsAppAppInner() {
                   return {
                     messages: json?.messages ?? 0,
                     mediaFiles: json?.mediaFiles ?? 0,
+                    missingAttachments: json?.missingAttachments,
                     chatId: json?.chatId,
                     merged: json?.merged,
                     added: json?.added,
@@ -977,7 +979,7 @@ function WhatsAppAppInner() {
             messagesAdded: result.merged ? (result.added ?? 0) : (result.messages ?? 0),
             duplicatesSkipped: result.duplicatesSkipped ?? 0,
             attachmentsAdded: result.mediaFiles ?? 0,
-            missingAttachments: 0,
+            missingAttachments: result.missingAttachments ?? 0,
             status: 'complete',
           })
           if (files.length === 1 && progressId) {

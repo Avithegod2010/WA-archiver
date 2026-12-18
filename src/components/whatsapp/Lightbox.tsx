@@ -201,6 +201,11 @@ export function Lightbox({
   }
 
   function onKey(e: React.KeyboardEvent) {
+    // Keep activation keys inside the portal; leave native control defaults intact.
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.stopPropagation()
+      return
+    }
     if (e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return
     // Don't hijack the native player controls.
     if (e.target instanceof HTMLMediaElement) return
@@ -243,8 +248,12 @@ export function Lightbox({
         <Dialog.Content
           className="animate-in fade-in fixed inset-0 z-[101] flex flex-col items-center justify-center p-4 duration-150"
           aria-describedby={undefined}
-          onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
+          onClick={(e) => {
+            e.stopPropagation()
+            if (e.target === e.currentTarget) onClose()
+          }}
           onKeyDown={onKey}
+          onEscapeKeyDown={(e) => e.stopPropagation()}
           onOpenAutoFocus={(e) => {
             openerRef.current =
               document.activeElement instanceof HTMLElement ? document.activeElement : null

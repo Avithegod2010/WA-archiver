@@ -78,6 +78,14 @@ function withSnapshotLock<T>(operation: () => Promise<T>): Promise<T> {
   return next
 }
 
+const snapshotEvents = new EventTarget()
+
+/** Subscribe to committed changes to the rolling snapshot list. */
+export function subscribeSnapshotChanges(listener: () => void): () => void {
+  snapshotEvents.addEventListener('change', listener)
+  return () => snapshotEvents.removeEventListener('change', listener)
+}
+
 export function wipeLocalArchive(includeRecoveryCopies: boolean, wipeDevice: () => Promise<void>): Promise<void> {
   return withSnapshotLock(async () => {
     await wipeDevice()
@@ -86,6 +94,7 @@ export function wipeLocalArchive(includeRecoveryCopies: boolean, wipeDevice: () 
       const tx = db.transaction(STORE, 'readwrite')
       tx.objectStore(STORE).clear()
       await txDone(db, tx)
+      snapshotEvents.dispatchEvent(new Event('change'))
     }
   })
 }

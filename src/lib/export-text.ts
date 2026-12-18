@@ -1,5 +1,5 @@
 import type { TranscriptMessage } from './data/types'
-import { quoteSnippet } from './whatsapp-roundtrip'
+import { quoteSnippet, truncateUtf16 } from './whatsapp-roundtrip'
 
 function pad(n: number): string {
   return String(n).padStart(2, '0')
@@ -84,6 +84,14 @@ function roundTripBody(m: ExportMessage): string {
   }
 }
 
+/** Reply prefix fields as encoded, keeping WhatsApp parser length limits. */
+export function exportReplyQuote(replyTo: NonNullable<ExportMessage['replyTo']>) {
+  return {
+    sender: truncateUtf16(replyTo.sender, 100).trim(),
+    body: quoteSnippet(replyTo.body || '', 200),
+  }
+}
+
 /**
  * Reconstructs a WhatsApp-format chat log from stored messages:
  *   dd/mm/yyyy, hh:mm - Sender: body
@@ -105,10 +113,10 @@ export function buildWhatsAppText(messages: ExportMessage[]): string {
     }
     if (m.edited) body += ' (edited)'
     // Re-import removes the reply prefix before linking a reaction.
-    const target = body.replace(/\s*\n\s*/g, ' ').trim().slice(0, 160)
+    const target = truncateUtf16(body.replace(/\s*\n\s*/g, ' ').trim(), 160)
     if (m.replyTo?.sender) {
-      const quote = quoteSnippet(m.replyTo.body || '', 200)
-      body = `[Replied to ${m.replyTo.sender.slice(0, 100)}: ${quote}]\n${body}`
+      const quote = exportReplyQuote(m.replyTo)
+      body = `[Replied to ${quote.sender}: ${quote.body}]\n${body}`
     }
     const bodyLines = body.split('\n')
     const first = m.sender
@@ -133,8 +141,7 @@ export function buildWhatsAppText(messages: ExportMessage[]): string {
 
 /** Sanitize a chat title into a safe download filename fragment. */
 export function safeFileTitle(title: string): string {
-  return (title || 'chat')
-    .replace(/[^\p{L}\p{N}\p{M}\- ]+/gu, '')
-    .trim()
-    .slice(0, 80)
+  return truncateUtf16(
+    (title || 'chat').replace(/[^\p{L}\p{N}\p{M}\- ]+/gu, '').trim(), 80
+  ) || 'chat'
 }

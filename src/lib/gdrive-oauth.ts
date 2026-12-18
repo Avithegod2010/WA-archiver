@@ -1,3 +1,4 @@
+import { requestTimeoutSignal } from './request-signals'
 /**
  * Google Drive refresh-token OAuth flow (v1.9) — a real authorization-code
  * exchange instead of paste-a-token.
@@ -98,7 +99,7 @@ async function tokenFetch(
     if (!isNetworkFeatureAllowed('cloudSync')) {
       throw new Error(networkBlockedMessage('cloudSync'))
     }
-    return requestSignal?.(30_000) ?? AbortSignal.timeout(30_000)
+    return requestSignal?.(30_000) ?? requestTimeoutSignal(30_000)
   }
   // Same-origin route first (web build); direct endpoint as device fallback.
   const tryOrder: (() => Promise<Response>)[] = [

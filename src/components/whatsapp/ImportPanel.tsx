@@ -36,6 +36,8 @@ import { recordTask } from '@/lib/archive/perf-log'
 import type { ArchiveWarning, DetectedTimestampFormat } from '@/lib/archive/types'
 import { buildAdvancedPreview, formatPreviewBytes } from '@/lib/archive/preview'
 import { buildMergePreview } from '@/lib/archive/fingerprint'
+import { loadAliases } from '@/lib/archive/aliases'
+import { ImportDeadlineError, withinImportDeadline } from '@/lib/import-deadline'
 import {
   findMergeCandidates,
   type ImportMergeCandidate,
@@ -302,7 +304,7 @@ export function ImportPanel({
   const captureMessageIds = useCallback(
     async (chatId: string): Promise<string[] | null> => {
       try {
-        const detail = await dataClient.getChatDetail(chatId)
+        const detail = await withinImportDeadline(() => dataClient.getChatDetail(chatId), 5_000)
         return detail.messages.map((m) => m.id)
       } catch {
         return null
@@ -420,7 +422,9 @@ export function ImportPanel({
           type: m.type,
           mediaName: m.mediaName,
         }))
-        const preview = buildMergePreview(existing, incoming)
+        const preview = buildMergePreview(existing, incoming,
+          mode === 'device' ? { preserveMultiplicity: true, aliases: loadAliases() } : undefined
+        )
         if (cancelled) return
         setMergePreview({
           newCount: preview.newCount,
@@ -438,7 +442,7 @@ export function ImportPanel({
     return () => {
       cancelled = true
     }
-  }, [phase, choiceTargetId, previewData, dataClient])
+  }, [phase, choiceTargetId, previewData, dataClient, mode])
 
   const handleOpenChange = useCallback(
     (v: boolean) => {
@@ -563,20 +567,20 @@ export function ImportPanel({
           fd.append('mergeIntoChatId', target.id)
           if (dateFormat) fd.append('dateFormat', dateFormat)
           if (timezone) fd.append('timezone', timezone)
-          const res = await fetch('/api/import', {
-            method: 'POST',
-            body: fd,
-          })
-          const json = (await res.json().catch(() => null)) as {
-            ok?: boolean
-            error?: string
-            chatId?: string
-            messages?: number
-            added?: number
-            duplicatesSkipped?: number
-          } | null
+          const { ok, json } = await withinImportDeadline(async (signal) => {
+            const res = await fetch('/api/import', { method: 'POST', body: fd, signal })
+            const json = (await res.json().catch(() => null)) as {
+              ok?: boolean
+              error?: string
+              chatId?: string
+              messages?: number
+              added?: number
+              duplicatesSkipped?: number
+            } | null
+            return { ok: res.ok, json }
+          }, 150_000)
           if (runIdRef.current !== runId) return
-          if (!res.ok || !json?.ok) {
+          if (!ok || !json?.ok) {
             setErrorMsg(
               json?.error ??
                 'Import failed. Please check the file and try again.'
@@ -612,10 +616,12 @@ export function ImportPanel({
             addedMessageIds: idsTrusted ? candidateIds : [],
             preMergeMessageIds: idsTrusted ? safeBefore : [],
           })
-        } catch {
+        } catch (error) {
           if (runIdRef.current !== runId) return
           setErrorMsg(
-            'Could not reach the import service. Check your connection and try again.'
+            error instanceof ImportDeadlineError
+              ? 'The server did not confirm this merge in time. Check the destination chat before retrying; the server may still have saved it.'
+              : 'Could not confirm the import. Check the destination chat before retrying.'
           )
           setPhase('error')
         } finally {

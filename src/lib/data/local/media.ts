@@ -99,25 +99,31 @@ export async function putMediaBlob(
   blob: Blob
 ): Promise<string> {
   const safe = sanitizeName(originalName)
-  const stored = await uniquify(chatId, safe)
-  const db = await openDb()
-  try {
-    const record: MediaRecord & { chatId: string } = {
-      chatId,
-      blob,
-      size: blob.size,
-      type: blob.type || 'application/octet-stream',
-      storedAt: new Date().toISOString(),
+  const record: MediaRecord & { chatId: string } = {
+    chatId,
+    blob,
+    size: blob.size,
+    type: blob.type || 'application/octet-stream',
+    storedAt: new Date().toISOString(),
+  }
+  for (let attempt = 0; ; attempt++) {
+    const stored = await uniquify(chatId, safe)
+    const db = await openDb()
+    try {
+      const tx = db.transaction(STORE, 'readwrite')
+      const req = tx.objectStore(STORE).add(record, chatId + '/' + stored)
+      await new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve()
+        tx.onabort = () => reject(req.error ?? tx.error ?? new Error('IndexedDB write aborted'))
+      })
+      return stored
+    } catch (error) {
+      // Another writer may allocate the same free name between lookup and
+      // add. Retrying only this collision preserves the other writer's blob.
+      if (!(error instanceof DOMException) || error.name !== 'ConstraintError' || attempt >= 4) throw error
+    } finally {
+      db.close()
     }
-    const tx = db.transaction(STORE, 'readwrite')
-    tx.objectStore(STORE).add(record, `${chatId}/${stored}`)
-    await new Promise<void>((resolve, reject) => {
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write failed'))
-    })
-    return stored
-  } finally {
-    db.close()
   }
 }
 
@@ -170,11 +176,12 @@ export async function deleteMediaBlobs(
   try {
     const tx = db.transaction(STORE, 'readwrite')
     const store = tx.objectStore(STORE)
-    for (const n of names) store.delete(`${chatId}/${n}`)
-    await new Promise<void>((resolve) => {
+    const finished = new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve()
-      tx.onerror = () => resolve()
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB cleanup aborted'))
     })
+    for (const n of names) store.delete(chatId + '/' + n)
+    await finished
   } finally {
     db.close()
   }

@@ -34,7 +34,7 @@ import {
   type StarredItem,
   type TranscriptMessage,
 } from '../types'
-import { messageFingerprint } from '@/lib/archive/fingerprint'
+import { makeOccurrenceMatcher } from '@/lib/archive/fingerprint'
 import { loadAliases } from '@/lib/archive/aliases'
 import { getEngine, type LocalEngine } from './engine'
 // Task 2-d — voice-note transcript sync: on-device Whisper transcripts are
@@ -289,7 +289,10 @@ export class LocalDataClient implements DataClient {
   private engine: LocalEngine
   private urlCache = new Map<string, string>()
 
-  constructor(engine: LocalEngine = getEngine()) {
+  constructor(
+    engine: LocalEngine = getEngine(),
+    private readonly readImportMedia: typeof getMediaBlob = getMediaBlob
+  ) {
     this.engine = engine
   }
 
@@ -560,6 +563,7 @@ export class LocalDataClient implements DataClient {
     let storedMediaName = input.mediaName ? input.mediaName.slice(0, 255) : null
     let type = input.type || 'text'
     if (input.media && input.media.size > 0) {
+      e.assertWritable()
       const name = input.mediaName || (input.media instanceof File ? input.media.name : 'attachment')
       storedMediaPath = await putMediaBlob(chatId, name, input.media)
       storedMediaName = storedMediaPath.split('/').pop() ?? storedMediaPath
@@ -647,21 +651,22 @@ export class LocalDataClient implements DataClient {
     input: ImportParsedInput & {
       /** B1: merge into the existing `chatId` with message dedup. */
       merge?: boolean
+      /** Preallocated key for fresh ZIP media. The chat row does not yet exist. */
+      newChatId?: string
+      onExistingAttachment?: (originalName: string) => void
     }
   ): Promise<{ chatId: string; added: number; duplicatesSkipped: number }> {
     const e = await this.db()
     const now = new Date().toISOString()
     const mediaMap = input.mediaMap ?? new Map<string, string>()
 
-    // Reuse the caller-created chat row when given (device import attaches
-    // media to that id first); otherwise create a fresh chat.
-    const chatId = input.chatId ?? newId()
+    const chatId = input.chatId ?? input.newChatId ?? newId()
+    const statements: { sql: string; params: unknown[] }[] = []
     if (!input.chatId) {
-      await e.runNoSave(
-        `INSERT INTO "Chat" (id, title, isGroup, sourceFile, createdAt)
-         VALUES (?, ?, ?, ?, ?)`,
-        [chatId, input.title.trim() || 'Imported Chat', input.isGroup ? 1 : 0, input.sourceFile, now]
-      )
+      statements.push({
+        sql: 'INSERT INTO "Chat" (id, title, isGroup, sourceFile, createdAt) VALUES (?, ?, ?, ?, ?)',
+        params: [chatId, input.title.trim() || 'Imported Chat', input.isGroup ? 1 : 0, input.sourceFile, now],
+      })
     }
 
     // B1 — fingerprint the existing transcript and keep only new messages.
@@ -670,7 +675,6 @@ export class LocalDataClient implements DataClient {
     const merge = input.merge === true && !!input.chatId
     let duplicatesSkipped = 0
     let incoming = input.messages
-    const backfill: { id: string; name: string }[] = []
     let oldestIncomingMs = Number.POSITIVE_INFINITY
     let maxExistingMs = Number.NEGATIVE_INFINITY
     if (merge) {
@@ -678,33 +682,45 @@ export class LocalDataClient implements DataClient {
         'SELECT id, ts, sender, body, type, mediaName, mediaPath FROM "Message" WHERE chatId = ? ORDER BY idx ASC, id ASC',
         [chatId]
       )
-      const occurrences = new Map<string, { rows: typeof existing; index: number }>()
-      const aliases = loadAliases()
-      for (const r of existing) {
-        const key = messageFingerprint(
-          { ts: str(r.ts), sender: nstr(r.sender), body: str(r.body), type: str(r.type) },
-          { aliases }
-        )
-        const bucket = occurrences.get(key)
-        if (bucket) bucket.rows.push(r)
-        else occurrences.set(key, { rows: [r], index: 0 })
-        const t = Date.parse(str(r.ts))
+      const rows = existing.map((r) => ({
+        id: str(r.id), ts: str(r.ts), sender: nstr(r.sender), body: str(r.body),
+        type: str(r.type), mediaName: nstr(r.mediaName), mediaPath: nstr(r.mediaPath),
+      }))
+      const takeOccurrence = makeOccurrenceMatcher(rows, { aliases: loadAliases() })
+      const availability = new Map<string, Promise<boolean | undefined>>()
+      for (const r of rows) {
+        const t = Date.parse(r.ts)
         if (Number.isFinite(t) && t > maxExistingMs) maxExistingMs = t
       }
       incoming = []
       for (const m of input.messages) {
-        const key = messageFingerprint(m, { aliases })
-        const bucket = occurrences.get(key)
-        const prior = bucket?.rows[bucket.index]
-        if (bucket && prior) {
-          bucket.index++
+        const prior = takeOccurrence(m)
+        if (prior) {
           duplicatesSkipped++
           const originalName = m.mediaName?.toLowerCase()
-          const stored = originalName ? mediaMap.get(originalName) : undefined
-          // A matching message can gain missing media on re-import, but never
-          // replace an existing media reference or guess across filenames.
-          if (stored && !prior.mediaPath && nstr(prior.mediaName)?.toLowerCase() === originalName) {
-            backfill.push({ id: str(prior.id), name: stored })
+          if (!originalName || prior.mediaName?.toLowerCase() !== originalName) continue
+          const stored = mediaMap.get(originalName)
+          let originalAvailable: boolean | undefined = false
+          if (prior.mediaPath) {
+            const path = prior.mediaPath
+            let check = availability.get(path)
+            if (!check) {
+              check = this.readImportMedia(chatId, path)
+                .then((entry) => Boolean(entry && entry.blob.size > 0))
+                .catch(() => undefined)
+              availability.set(path, check)
+            }
+            originalAvailable = await check
+          }
+          if (originalAvailable === true) {
+            input.onExistingAttachment?.(originalName)
+          } else if (stored && originalAvailable === false) {
+            // Only replace a confirmed missing blob for the same filename.
+            // The compare-and-set prevents clobbering a concurrent repair.
+            statements.push({
+              sql: 'UPDATE "Message" SET mediaPath = ? WHERE id = ? AND chatId = ? AND mediaName IS ? AND mediaPath IS ?',
+              params: [stored, prior.id, chatId, prior.mediaName, prior.mediaPath],
+            })
           }
           continue
         }
@@ -713,11 +729,6 @@ export class LocalDataClient implements DataClient {
         incoming.push(m)
       }
     }
-
-    const statements: { sql: string; params: unknown[] }[] = backfill.map(({ id, name }) => ({
-      sql: 'UPDATE "Message" SET mediaPath = ?, mediaName = ? WHERE id = ? AND chatId = ? AND mediaPath IS NULL',
-      params: [name, name, id, chatId],
-    }))
 
     // Broad media definition: every media-typed incoming message counts,
     // even when its file wasn't included in the export.
@@ -733,12 +744,11 @@ export class LocalDataClient implements DataClient {
       : 0
     const rows = incoming.map((m, i) => {
       let mediaPath: string | null = null
-      let mediaName: string | null = m.mediaName
+      const mediaName = m.mediaName
       if (mediaName) {
         const stored = mediaMap.get(mediaName.toLowerCase())
         if (stored) {
           mediaPath = stored
-          mediaName = stored.split('/').pop() ?? stored
         }
       }
       return {
@@ -828,12 +838,11 @@ export class LocalDataClient implements DataClient {
             sql: 'UPDATE "Message" SET replyToId = ? WHERE id = ?',
             params: [hit.id, row.id],
           })
-
         }
       }
     }
 
-    await e.batch(statements)
+    if (merge) await e.batch(statements)
 
     // B1 (merge): keep the transcript chronological. Appends already start
     // after the current max idx — when any incoming message is OLDER than the
@@ -868,12 +877,12 @@ export class LocalDataClient implements DataClient {
       // parser's buildPreview (label style), counts from the parsed rows.
       const last = input.messages.at(-1) ?? null
       const first = input.messages[0] ?? null
-      await e.runNoSave(
-        `UPDATE "Chat" SET title = ?, isGroup = ?, sourceFile = ?,
+      statements.push({
+        sql: `UPDATE "Chat" SET title = ?, isGroup = ?, sourceFile = ?,
                 messageCount = ?, mediaCount = ?, firstAt = ?, lastAt = ?,
                 lastPreview = ?, lastSender = ?, lastType = ?
           WHERE id = ?`,
-        [
+        params: [
           input.title.trim() || 'Imported Chat',
           input.isGroup ? 1 : 0,
           input.sourceFile,
@@ -888,7 +897,8 @@ export class LocalDataClient implements DataClient {
           last?.type ?? 'text',
           chatId,
         ]
-      )
+      })
+      await e.batch(statements)
     }
     await this.engine.flush()
     // Idea #14: rolling on-device snapshot after every import (throttled).
@@ -931,6 +941,7 @@ export class LocalDataClient implements DataClient {
     if (rows.length === 0) return 0
 
     // Remove blobs grouped per chat.
+    e.assertWritable()
     const byChat = new Map<string, string[]>()
     for (const r of rows) {
       const list = byChat.get(r.chatId) ?? []
@@ -1027,6 +1038,7 @@ export class LocalDataClient implements DataClient {
     if (!row) return null
     const chatId = str(row.chatId)
     if (row.mediaPath) {
+      e.assertWritable()
       try {
         await deleteMediaBlobs(chatId, [row.mediaPath])
       } catch {
@@ -1053,24 +1065,32 @@ export class LocalDataClient implements DataClient {
 
   // ---- media ----------------------------------------------------------------
 
+  /** Reject before touching the separate blob store in read-only mode. */
+  async assertImportWritable(): Promise<void> {
+    const e = await this.db()
+    e.assertWritable()
+  }
+
   async putMedia(
     chatId: string,
     originalName: string,
     blob: Blob
   ): Promise<string> {
-    await this.whenReady()
+    await this.assertImportWritable()
     return putMediaBlob(chatId, originalName, blob)
   }
 
   /** Discard only staged blobs that no message in this chat references. */
-  async pruneUnreferencedImportMedia(chatId: string, staged: string[]): Promise<number> {
-    if (staged.length === 0) return 0
+  async pruneUnreferencedImportMedia(chatId: string, staged: string[]): Promise<Set<string>> {
+    if (staged.length === 0) return new Set()
     const e = await this.db()
     const rows = await e.all('SELECT mediaPath FROM "Message" WHERE chatId = ? AND mediaPath IS NOT NULL', [chatId])
     const linked = new Set(rows.map((row) => str(row.mediaPath)))
     const unused = staged.filter((name) => !linked.has(name))
-    await deleteMediaBlobs(chatId, unused)
-    return staged.length - unused.length
+    // A failed cleanup cannot turn an already persisted archive into a failed
+    // import. Report the linked outcomes independently of best-effort GC.
+    await deleteMediaBlobs(chatId, unused).catch(() => undefined)
+    return new Set(staged.filter((name) => linked.has(name)))
   }
 
   async mediaUrl(chatId: string, name: string): Promise<string | null> {
@@ -1242,6 +1262,7 @@ export class LocalDataClient implements DataClient {
         () => null
       )
       if (rec) {
+        e.assertWritable()
         const stored = await putMediaBlob(
           targetChatId,
           mediaName ?? str(source.mediaPath),
@@ -1710,17 +1731,42 @@ export class LocalDataClient implements DataClient {
       const title = c.title.trim().slice(0, 300)
       const candidateId = strOrNull(c.id)
       const sourceFile = typeof c.sourceFile === 'string' ? c.sourceFile : ''
-      // Duplicate guard: same id OR same title+sourceFile (server parity).
+      // An explicit ID is authoritative; title/source fallback is legacy only.
       const dup = candidateId
-        ? await e.first(
-            'SELECT id FROM "Chat" WHERE id = ? OR (title = ? AND sourceFile = ?)',
-            [candidateId, title, sourceFile]
-          )
+        ? await e.first('SELECT id FROM "Chat" WHERE id = ?', [candidateId])
         : await e.first('SELECT id FROM "Chat" WHERE title = ? AND sourceFile = ?', [
             title,
             sourceFile,
           ])
-      if (dup) continue
+      if (dup) {
+        const storedChatId = str(dup.id)
+        // A previous batch may have committed in memory but failed to flush.
+        // Verify both chat ownership and message identity before replaying a
+        // missing transcript; restoreTranscripts won't replace cached text.
+        const backfill: Record<string, unknown> = Object.create(null)
+        if (Array.isArray(c.messages)) {
+          for (const rawMsg of c.messages) {
+            if (!rawMsg || typeof rawMsg !== 'object' || Array.isArray(rawMsg)) continue
+            const m = rawMsg as Record<string, unknown>
+            const id = strOrNull(m.id)
+            const transcript = strOrNull(m.transcript)
+            const ts = isoDate(m.ts)
+            if (!id || !transcript?.trim() || !ts) continue
+            const type = typeof m.type === 'string' && m.type ? m.type.slice(0, 40) : 'text'
+            const body = typeof m.body === 'string' ? m.body.slice(0, 8000) : ''
+            const match = await e.first(
+              'SELECT id FROM "Message" WHERE id = ? AND chatId = ? AND idx = ? AND ts = ? AND sender IS ? AND type = ? AND body = ?',
+              [id, storedChatId, num(m.idx), ts, strOrNull(m.sender), type, body]
+            )
+            if (match) backfill[id] = transcript
+          }
+        }
+        if (Object.keys(backfill).length > 0) {
+          await this.engine.flush()
+          transcriptsRestored += restoreTranscripts(backfill)
+        }
+        continue
+      }
 
       const chatId = candidateId ?? newId()
       const statements: { sql: string; params: unknown[] }[] = [{
@@ -1799,7 +1845,7 @@ export class LocalDataClient implements DataClient {
     // persistence attempt. Flush again even when it wasn't inserted twice.
     if (chatsCreated === 0 && chats.length > 0) await this.engine.flush()
     // Idea #14: rolling on-device snapshot after backup restores too.
-    if (chatsCreated > 0) maybeAutoSnapshot()
+    if (chatsCreated > 0 || transcriptsRestored > 0) maybeAutoSnapshot()
     return {
       chats: chatsCreated,
       messages: messagesImported,

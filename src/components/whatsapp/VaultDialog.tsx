@@ -61,7 +61,7 @@ export function VaultDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-md overflow-y-auto overscroll-contain">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base">
             <FolderLock className="h-4 w-4 text-(--wa-accent)" aria-hidden />

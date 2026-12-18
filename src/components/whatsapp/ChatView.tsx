@@ -1398,7 +1398,7 @@ export function ChatView({
   // Escape: exit selection -> cancel reply -> clear filters -> close search -> back
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key !== 'Escape') return
+      if (e.defaultPrevented || e.key !== 'Escape') return
       // Never intercept Escape while a dialog/alert/context menu is open
       // (Radix handles those Escapes itself)
       if (document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]')) return
@@ -2041,7 +2041,11 @@ export function ChatView({
             ? {
                 ...d,
                 messages: d.messages.map((m) =>
-                  m.id === target.id ? { ...m, ...updated, id: m.id } : m
+                  m.id === target.id
+                    ? { ...m, ...updated, id: m.id }
+                    : m.replyTo?.id === target.id
+                      ? { ...m, replyTo: { ...m.replyTo, type: 'deleted', body: updated.body } }
+                      : m
                 ),
               }
             : d
@@ -4384,7 +4388,7 @@ export function ChatView({
                   {verifyReport.repliesTotal > 0 && (
                     <div className="rounded-md bg-black/[0.03] p-2 dark:bg-white/[0.05]">
                       <p className="font-semibold text-(--wa-text)">
-                        Reply threads{' '}
+                        Reply quotes{' '}
                         <span
                           className={
                             verifyReport.repliesMatched ===
@@ -4420,9 +4424,9 @@ export function ChatView({
                 </div>
               )}
               <p className="text-[10.5px] leading-snug text-(--wa-text-2)">
-                The same transcript builder that produced your .txt download
-                was re-parsed, so this is exactly what a re-import of the file
-                would restore.
+                Counts compare parsed rows by order. Missing or extra rows can
+                shift later comparisons; this is not a message-by-message
+                guarantee or proof that reply links were restored.
               </p>
             </div>
           )}

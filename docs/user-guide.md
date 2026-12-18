@@ -131,6 +131,8 @@ feature before touching your own data.
 
 ## 5 · Move to a new device (data portability)
 
+Some rolling snapshots from older Android builds are unreadable or omit an empty table’s rows. WA Archiver refuses those restores without replacing your current archive. Keep the recovery copy, and use the original WhatsApp export or a portable archive backup if you still have one.
+
 Two files give you a complete migration:
 
 1. **Full backup** — Settings → *Backup & restore* → **Download backup**:

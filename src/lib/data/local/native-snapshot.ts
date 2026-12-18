@@ -1,4 +1,4 @@
-/** Capacitor SQLite 8.1 full JSON export shape, wrapped as UTF-8 for local snapshots. */
+/** Capacitor SQLite 8.1 full JSON export envelope for local snapshots. */
 export const NATIVE_SNAPSHOT_MAGIC = 'WABJ1:'
 
 export interface SqlBatchStatement {
@@ -19,7 +19,7 @@ interface SnapshotTable {
 }
 
 export function nativeRows(rows: unknown): Record<string, unknown>[] {
-  if (!Array.isArray(rows)) return []
+  if (!Array.isArray(rows)) throw new Error('Missing native SQLite result rows')
   return rows.map((row) => {
     if (!row || typeof row !== 'object' || Array.isArray(row)) {
       throw new Error('Invalid native SQLite result row')
@@ -48,7 +48,7 @@ function parseExport(value: unknown, expectedDatabase: string): SnapshotTable[] 
       if (columns.includes(column)) throw new Error('Duplicate snapshot column')
       columns.push(column)
     }
-    const values = table.values ?? []
+    const values = table.values
     if (columns.length === 0 || !Array.isArray(values) || values.some(
       (row: unknown) => !Array.isArray(row) || row.length !== columns.length || row.some(
         (cell: unknown) => cell !== null && typeof cell !== 'string' &&
@@ -65,7 +65,11 @@ function parseExport(value: unknown, expectedDatabase: string): SnapshotTable[] 
 
 export function encodeNativeSnapshot(value: unknown, database: string): Uint8Array {
   parseExport(value, database)
-  return new TextEncoder().encode(NATIVE_SNAPSHOT_MAGIC + JSON.stringify(value))
+  // ASCII JSON is unchanged by both UTF-8 and the older single-byte readers.
+  // Escape UTF-16 code units, including each half of an astral surrogate pair.
+  const json = JSON.stringify(value).replace(/[^\x00-\x7f]/g, (char) =>
+    '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'))
+  return new TextEncoder().encode(NATIVE_SNAPSHOT_MAGIC + json)
 }
 
 export function decodeNativeSnapshot(bytes: Uint8Array, database: string): SnapshotTable[] {

@@ -52,9 +52,11 @@ import {
   networkBlockedMessage,
   subscribePrivacy,
 } from '@/lib/privacy-settings'
+import { combineAbortSignals, requestTimeoutSignal } from './request-signals'
 import { ensureFreshGdriveToken } from './gdrive-oauth'
 
 const CONFIG_KEY = 'wa-viewer:cloud-sync'
+const CONSENT_KEY = 'wa-viewer:cloud-sync-consent'
 const AUTO_PUSH_CANCELLED = 'Automatic cloud sync was turned off'
 let autoPushDisabledInSession = false
 const autoPushJobs = new Set<AbortController>()
@@ -122,7 +124,9 @@ export interface CloudSyncConfig {
   autoPush?: boolean
   /** Sync passphrase kept device-local ONLY when autoPush is on. */
   syncPassphrase?: string
-  /** v1.9 — only push the chats selected below (empty list = all). */
+  /** Identifies a particular opt-in across tabs, even if its scope repeats. */
+  autoPushConsentId?: string
+  /** v1.9 — only push the chats selected below. */
   syncSelectedOnly?: boolean
   /** Chat ids included when syncSelectedOnly is on. */
   syncChatIds?: string[]
@@ -138,6 +142,14 @@ export function getCloudSyncConfig(): CloudSyncConfig | null {
     const raw = window.localStorage.getItem(CONFIG_KEY)
     if (!raw) return null
     const v = JSON.parse(raw) as Partial<CloudSyncConfig>
+    let grant: { id?: unknown; passphrase?: unknown } | null = null
+    try {
+      grant = JSON.parse(window.localStorage.getItem(CONSENT_KEY) ?? 'null')
+    } catch { /* An unreadable grant disables Auto-push, not manual settings. */ }
+    const passphrase = !autoPushDisabledInSession && typeof v.autoPushConsentId === 'string' &&
+      grant?.id === v.autoPushConsentId && typeof grant.passphrase === 'string'
+      ? grant.passphrase : ''
+    const active = passphrase.length >= 8
     if (typeof v.url !== 'string' || !v.url) return null
     return {
       provider:
@@ -169,10 +181,9 @@ export function getCloudSyncConfig(): CloudSyncConfig | null {
         typeof v.historyKeep === 'number' && v.historyKeep >= 0
           ? Math.min(v.historyKeep, 30)
           : 0,
-      autoPush: v.autoPush === true && !autoPushDisabledInSession,
-      syncPassphrase:
-        v.autoPush === true && !autoPushDisabledInSession &&
-        typeof v.syncPassphrase === 'string' ? v.syncPassphrase : '',
+      autoPush: active,
+      syncPassphrase: active ? passphrase : '',
+      autoPushConsentId: active ? v.autoPushConsentId : undefined,
       syncSelectedOnly: v.syncSelectedOnly === true,
       syncChatIds: Array.isArray(v.syncChatIds)
         ? v.syncChatIds.filter((x): x is string => typeof x === 'string')
@@ -191,9 +202,13 @@ function writeCloudSyncConfig(cfg: CloudSyncConfig): CloudSyncConfig {
     ...cfg,
     autoPush: cfg.autoPush === true,
     syncPassphrase: cfg.autoPush ? cfg.syncPassphrase : undefined,
+    autoPushConsentId: cfg.autoPush ? cfg.autoPushConsentId : undefined,
   }
   if (typeof window !== 'undefined') {
-    window.localStorage.setItem(CONFIG_KEY, JSON.stringify(next))
+    // Ordinary settings may retain an ID, but never write the grant or key.
+    window.localStorage.setItem(CONFIG_KEY, JSON.stringify({
+      ...next, autoPush: false, syncPassphrase: undefined,
+    }))
   }
   return next
 }
@@ -203,13 +218,38 @@ export function saveCloudSyncConfig(cfg: CloudSyncConfig): CloudSyncConfig {
   const saved = getCloudSyncConfig()
   const keepConsent = !!saved?.autoPush && sameAutoPushScope(saved, cfg)
   if (saved?.autoPush && !keepConsent) {
-    autoPushDisabledInSession = true
-    cancelAutoPushJobs()
+    disableCloudAutoPush()
   }
-  return writeCloudSyncConfig({
+  const written = writeCloudSyncConfig({
     ...cfg,
     autoPush: keepConsent,
     syncPassphrase: keepConsent ? saved.syncPassphrase : undefined,
+    autoPushConsentId: keepConsent ? saved.autoPushConsentId : undefined,
+  })
+  return getCloudSyncConfig() ?? written
+}
+
+/** Save the chosen upload scope and revoke stale consent before any manual upload work. */
+export function prepareManualCloudPush(cfg: CloudSyncConfig, passphrase: string): CloudSyncConfig {
+  const saved = getCloudSyncConfig()
+  if (saved?.autoPush && saved.syncPassphrase !== passphrase) {
+    disableCloudAutoPush()
+  }
+  return saveCloudSyncConfig(cfg)
+}
+
+/** Persist results only for the configuration that started the async operation. */
+export function recordCloudSyncResult(
+  expected: CloudSyncConfig | null,
+  operated: CloudSyncConfig,
+  time: Pick<CloudSyncConfig, 'lastPushAt' | 'lastPullAt'>
+): CloudSyncConfig | null {
+  const current = getCloudSyncConfig()
+  if (JSON.stringify(current) !== JSON.stringify(expected)) return current
+  return saveCloudSyncConfig({
+    ...operated,
+    lastPushAt: time.lastPushAt ?? current?.lastPushAt,
+    lastPullAt: time.lastPullAt ?? current?.lastPullAt,
   })
 }
 
@@ -221,21 +261,32 @@ export function enableCloudAutoPush(
   if (!cfg.url || passphrase.length < 8) {
     throw new Error('Configure a cloud destination and enter an encryption passphrase first')
   }
+  if (cfg.syncSelectedOnly && !cfg.syncChatIds?.length) {
+    throw new Error('Select at least one chat before enabling selected-only Auto-push')
+  }
   if (!isNetworkFeatureAllowed('cloudSync')) {
     throw new Error(networkBlockedMessage('cloudSync'))
   }
   cancelAutoPushJobs()
-  const next = writeCloudSyncConfig({ ...cfg, autoPush: true, syncPassphrase: passphrase })
+  const autoPushConsentId = Array.from(crypto.getRandomValues(new Uint8Array(16))).join('.')
+  // Store the grant first; a revocation during the settings write must win.
+  if (typeof window !== 'undefined') {
+    window.localStorage.setItem(CONSENT_KEY, JSON.stringify({ id: autoPushConsentId, passphrase }))
+  }
+  const next = writeCloudSyncConfig({
+    ...cfg, autoPush: true, syncPassphrase: passphrase, autoPushConsentId,
+  })
   autoPushDisabledInSession = false
-  return next
+  return getCloudSyncConfig() ?? next
 }
 
 /** Stop this session first, even when local storage cannot persist the change. */
 export function disableCloudAutoPush(): CloudSyncConfig | null {
   autoPushDisabledInSession = true
   cancelAutoPushJobs()
-  const saved = getCloudSyncConfig()
-  return saved ? writeCloudSyncConfig({ ...saved, autoPush: false }) : null
+  if (typeof window !== 'undefined') window.localStorage.setItem(CONSENT_KEY, 'null')
+  autoPushDisabledInSession = false
+  return getCloudSyncConfig()
 }
 
 /** Remove every saved provider credential + passphrase from this device. */
@@ -244,6 +295,7 @@ export function forgetCloudSyncConfig(): void {
   cancelAutoPushJobs()
   if (typeof window === 'undefined') return
   try {
+    window.localStorage.removeItem(CONSENT_KEY)
     window.localStorage.removeItem(CONFIG_KEY)
   } catch {
     /* storage unavailable */
@@ -691,7 +743,7 @@ async function request(
     if (!isNetworkFeatureAllowed('cloudSync')) {
       throw new Error(networkBlockedMessage('cloudSync'))
     }
-    return autoPushSignal?.(timeoutMs) ?? AbortSignal.timeout(timeoutMs)
+    return autoPushSignal?.(timeoutMs) ?? requestTimeoutSignal(timeoutMs)
   }
   // Privacy Center — every cloud operation (test / push / pull / list /
   // snapshot) funnels through here, so one guard covers the whole feature.
@@ -798,6 +850,12 @@ export async function pushToCloud(
   passphrase: string,
   opts?: { history?: boolean; autoPushSignal?: RequestSignal }
 ): Promise<number> {
+  // Guard non-UI callers as well. Never let an old automatic key survive a
+  // manual push with a different key, even if the manual upload later fails.
+  const saved = opts?.autoPushSignal ? null : getCloudSyncConfig()
+  if (saved?.autoPush && (!sameAutoPushScope(saved, cfg) || saved.syncPassphrase !== passphrase)) {
+    disableCloudAutoPush()
+  }
   const envelope = await encryptToSyncFile(backupJson, passphrase)
   const res = await request('push', cfg, envelope, undefined, opts?.autoPushSignal)
   if (!res.ok) {
@@ -925,7 +983,7 @@ export interface AutoPushOutcome {
 /**
  * v1.9 — selective per-chat cloud sync. When the config restricts the sync
  * to a set of chats, `backupJson` is filtered down to those chats before
- * encryption/upload (envelopes stay small). No selection = untouched input.
+ * encryption/upload (envelopes stay small). Selected-only sync fails closed.
  */
 export function filterBackupJson(
   backupJson: string,
@@ -933,19 +991,23 @@ export function filterBackupJson(
 ): string {
   if (!cfg.syncSelectedOnly) return backupJson
   const ids = cfg.syncChatIds ?? []
-  if (ids.length === 0) return backupJson
+  const failSelection = () => {
+    throw new Error('No selected chats could be backed up')
+  }
+  if (ids.length === 0) return failSelection()
   try {
     const parsed = JSON.parse(backupJson) as { chats?: unknown }
-    if (!Array.isArray(parsed.chats)) return backupJson
+    if (!Array.isArray(parsed.chats)) return failSelection()
     const wanted = new Set(ids)
     parsed.chats = parsed.chats.filter((c) => {
       if (!c || typeof c !== 'object') return false
       const id = (c as { id?: unknown }).id
       return typeof id === 'string' && wanted.has(id)
     })
+    if (!parsed.chats.length) return failSelection()
     return JSON.stringify(parsed)
   } catch {
-    return backupJson
+    return failSelection()
   }
 }
 
@@ -970,6 +1032,7 @@ export async function autoPushIfEnabled(
   const checkConsent = () => {
     const current = getCloudSyncConfig()
     if (!current?.autoPush || current.syncPassphrase !== pass ||
+        current.autoPushConsentId !== cfg.autoPushConsentId ||
         !sameAutoPushScope(cfg, current) || !isNetworkFeatureAllowed('cloudSync')) {
       controller.abort()
     }
@@ -979,8 +1042,7 @@ export async function autoPushIfEnabled(
   const unsubscribe = subscribePrivacy(() => { checkConsent() })
   const autoPushSignal: RequestSignal = (timeoutMs) => {
     if (!checkConsent()) throw new Error(AUTO_PUSH_CANCELLED)
-    const timeout = AbortSignal.timeout(timeoutMs)
-    return AbortSignal.any?.([controller.signal, timeout]) ?? controller.signal
+    return combineAbortSignals(controller.signal, requestTimeoutSignal(timeoutMs))
   }
   try {
     const blob = await data.exportBackup()

@@ -21,7 +21,7 @@
  */
 
 import { SCHEMA_SQL, SCHEMA_VERSION } from './schema'
-import { packBrowserSnapshot, SnapshotFlush, unpackBrowserSnapshot } from './browser-snapshot'
+import { SnapshotFlush, unpackBrowserSnapshot } from './browser-snapshot'
 import { type SqlBatchStatement } from './native-snapshot'
 import { assetUrl } from '@/lib/asset-base'
 import {
@@ -100,6 +100,34 @@ function loadScriptOnce(src: string): Promise<void> {
 const DB_FILE = 'wa-viewer.sqlite3'
 const IDB_NAME = 'wa-viewer-local'
 const IDB_STORE = 'kv'
+const DB_LOCK = 'wa-viewer-local-browser-persistence'
+type BrowserPersistence = 'opfs' | 'indexeddb'
+type BrowserImages = [Uint8Array | null, Uint8Array | null]
+
+async function withBrowserWriteLock<T>(action: () => Promise<T>): Promise<T> {
+  if (!navigator.locks) throw new Error('This browser cannot safely coordinate local database writes')
+  return navigator.locks.request(DB_LOCK, () => action())
+}
+
+async function readBrowserImages(): Promise<BrowserImages> {
+  // Read OPFS whenever we can, even if this context cannot write to it.
+  return Promise.all([
+    navigator.storage?.getDirectory ? opfsRead().catch((error) => {
+      if (error instanceof DOMException && error.name === 'NotFoundError') return null
+      throw error
+    }) : Promise.resolve(null),
+    typeof indexedDB === 'undefined' ? Promise.resolve(null) : idbGet(DB_FILE),
+  ])
+}
+
+async function fingerprints(images: BrowserImages): Promise<(string | null)[]> {
+  return Promise.all(images.map(async (bytes) => {
+    if (bytes === null) return null
+    if (!(bytes instanceof Uint8Array)) throw new Error('Unexpected saved database value')
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes)))
+    return Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  }))
+}
 
 export type PersistenceKind = 'opfs' | 'indexeddb' | 'native'
 
@@ -174,7 +202,6 @@ async function opfsRead(): Promise<Uint8Array | null> {
   const root = await navigator.storage.getDirectory()
   const handle = await root.getFileHandle(DB_FILE)
   const file = await handle.getFile()
-  if (file.size === 0) return null
   return new Uint8Array(await file.arrayBuffer())
 }
 
@@ -222,7 +249,17 @@ class WasmDriver implements EngineDriver {
   private db: SqlJsDatabase | null = null
   private sql: SqlJsModule | null = null
   private readonly pending = new SnapshotFlush()
-  private generation = 0
+  private baseline: (string | null)[] = []
+  private location: BrowserPersistence = 'indexeddb'
+
+  get canPersist(): boolean {
+    return Boolean(navigator.locks && globalThis.crypto?.subtle &&
+      (this.location === 'opfs' ? opfsAvailable() : typeof indexedDB !== 'undefined'))
+  }
+
+  private requireWritable(): void {
+    if (!this.canPersist) throw new Error('Local database is read-only in this browser')
+  }
 
   constructor(
     private readonly onDirtyChange: (dirty: boolean) => void,
@@ -240,42 +277,34 @@ class WasmDriver implements EngineDriver {
     })
     this.sql = SQL
 
-    // Both backends may contain snapshots after an OPFS fallback. Old raw
-    // snapshots have no ordering metadata; preserve the legacy OPFS tie-break.
-    const hasOpfs = opfsAvailable()
-    const paths = await Promise.allSettled([
-      hasOpfs ? opfsRead().catch((error) => {
-        if (error instanceof DOMException && error.name === 'NotFoundError') return null
-        throw error
-      }) : Promise.resolve(null),
-      typeof indexedDB === 'undefined' ? Promise.resolve(null) : idbGet(DB_FILE),
-    ])
-    const locations = ['opfs', 'indexeddb'] as const
-    const candidates = paths.flatMap((result, i) => {
-      if (result.status !== 'fulfilled' || result.value == null) return []
-      const image = unpackBrowserSnapshot(result.value)
-      return image ? [{ ...image, persistence: locations[i] }] : []
-    }).sort((a, b) => b.generation - a.generation)
-    this.generation = candidates[0]?.generation ?? 0
-    for (const candidate of candidates) {
-      let db: SqlJsDatabase | undefined
+    const images = await readBrowserImages()
+    // Validate every existing copy before enabling writes. An unreadable newer
+    // copy must not be displaced by an older readable fallback.
+    const decoded = images.map((bytes) => {
+      if (!bytes) return null
+      const image = unpackBrowserSnapshot(bytes)
+      if (!image) throw new Error('A saved database copy is unreadable; no files changed')
+      let check: SqlJsDatabase | undefined
       try {
-        db = new SQL.Database(candidate.bytes)
-        db.run('SELECT COUNT(*) FROM sqlite_master')
-        db.run('PRAGMA foreign_keys = ON;')
-        this.db = db
-        return candidate.persistence
-      } catch {
-        db?.close()
+        check = new SQL.Database(image.bytes)
+        check.run('SELECT COUNT(*) FROM sqlite_master')
+      } finally {
+        check?.close()
       }
+      return image
+    })
+    if (decoded[0] && decoded[1] && decoded.some((image) => image && image.generation > 0)) {
+      throw new Error('Conflicting database snapshots require recovery; no files changed')
     }
-    if (paths.some((result) => result.status === 'rejected' ||
-        (result.status === 'fulfilled' && result.value != null))) {
-      throw new Error('Device database could not be opened without losing the saved copy')
-    }
-    this.db = new SQL.Database()
+    // Retain the old reader's OPFS-first behavior for two raw legacy copies.
+    // Once a location has data, never write to a different backend on failure.
+    this.location = decoded[0] ? 'opfs' : decoded[1] ? 'indexeddb' :
+      opfsAvailable() ? 'opfs' : 'indexeddb'
+    if (this.canPersist) this.baseline = await fingerprints(images)
+    const image = decoded[this.location === 'opfs' ? 0 : 1]
+    this.db = new SQL.Database(image?.bytes)
     this.db.run('PRAGMA foreign_keys = ON;')
-    return hasOpfs ? 'opfs' : 'indexeddb'
+    return this.location
   }
 
   private assertDb(): SqlJsDatabase {
@@ -284,17 +313,20 @@ class WasmDriver implements EngineDriver {
   }
 
   async run(sql: string, params?: unknown[]): Promise<void> {
+    this.requireWritable()
     this.assertDb().run(sql, params)
     this.pending.markChanged()
     this.onDirtyChange(true)
   }
 
   async runNoSave(sql: string, params?: unknown[]): Promise<void> {
+    this.requireWritable()
     this.assertDb().run(sql, params)
     this.pending.markChanged()
   }
 
   async batch(statements: SqlBatchStatement[]): Promise<void> {
+    this.requireWritable()
     if (!statements.length) return
     const db = this.assertDb()
     db.run('BEGIN')
@@ -329,6 +361,7 @@ class WasmDriver implements EngineDriver {
   }
 
   async exec(sql: string): Promise<void> {
+    this.requireWritable()
     this.assertDb().run(sql)
     this.pending.markChanged()
     this.onDirtyChange(true)
@@ -347,6 +380,7 @@ class WasmDriver implements EngineDriver {
   }
 
   async importSnapshot(bytes: Uint8Array): Promise<void> {
+    this.requireWritable()
     if (!this.sql) throw new Error('Engine not initialised')
     let next: SqlJsDatabase
     try {
@@ -373,21 +407,21 @@ class WasmDriver implements EngineDriver {
   /** Flush the newest image, including mutations made during an async write. */
   async flush(): Promise<void> {
     if (!this.db) return
-    await this.pending.flush(async () => {
-      const bytes = packBrowserSnapshot(this.exportImage(), ++this.generation)
-      let persistence: 'opfs' | 'indexeddb' = 'indexeddb'
-      if (opfsAvailable()) {
-        try {
-          await opfsWrite(bytes)
-          persistence = 'opfs'
-        } catch {
-          await idbPut(DB_FILE, bytes)
-        }
-      } else {
-        await idbPut(DB_FILE, bytes)
+    await this.pending.flush(() => withBrowserWriteLock(async () => {
+      const current = await fingerprints(await readBrowserImages())
+      if (current.some((value, index) => value !== this.baseline[index])) {
+        throw new Error('Saved database changed in another tab. Export unsaved changes before reloading.')
       }
-      this.onSaved(persistence)
-    })
+      const bytes = this.exportImage()
+      const [fingerprint] = await fingerprints([bytes, null])
+      const index = this.location === 'opfs' ? 0 : 1
+      if (fingerprint === this.baseline[index]) return
+      // The old reader expects a raw SQLite image at both legacy locations.
+      if (this.location === 'opfs') await opfsWrite(bytes)
+      else await idbPut(DB_FILE, bytes)
+      this.baseline[index] = fingerprint
+      this.onSaved(this.location)
+    }))
     this.onDirtyChange(this.pending.isDirty())
   }
 
@@ -397,23 +431,32 @@ class WasmDriver implements EngineDriver {
     this.db = null
   }
 
+  async abandon(): Promise<void> {
+    await this.pending.discard()
+    this.db?.close()
+    this.db = null
+  }
+
   async deletePersisted(): Promise<void> {
+    this.requireWritable()
     // No in-flight save may recreate a file after it is removed.
-    await this.close()
-    if (opfsAvailable()) await opfsDelete()
-    if (typeof indexedDB !== 'undefined') {
-      const db = await idbOpen()
-      try {
-        await new Promise<void>((resolve, reject) => {
-          const tx = db.transaction(IDB_STORE, 'readwrite')
-          tx.objectStore(IDB_STORE).delete(DB_FILE)
-          tx.oncomplete = () => resolve()
-          tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('IndexedDB removal failed'))
-        })
-      } finally {
-        db.close()
+    await this.abandon()
+    await withBrowserWriteLock(async () => {
+      if (navigator.storage?.getDirectory) await opfsDelete()
+      if (typeof indexedDB !== 'undefined') {
+        const db = await idbOpen()
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const tx = db.transaction(IDB_STORE, 'readwrite')
+            tx.objectStore(IDB_STORE).delete(DB_FILE)
+            tx.oncomplete = () => resolve()
+            tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('IndexedDB removal failed'))
+          })
+        } finally {
+          db.close()
+        }
       }
-    }
+    })
   }
 
 }
@@ -456,7 +499,7 @@ export class LocalEngine {
         if (dirty && !this.saveTimer) {
           this.saveTimer = setTimeout(() => {
             this.saveTimer = null
-            void this.flush()
+            this.flushInBackground()
           }, 600)
         }
       },
@@ -468,11 +511,23 @@ export class LocalEngine {
     this.persistence = await wasm.init()
     this.wasm = wasm
     this.driver = wasm
-    await this.migrate()
+    try {
+      const hasMeta = await wasm.scalar("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_meta'")
+      const version = hasMeta ? await wasm.scalar("SELECT value FROM _meta WHERE key='schema_version'") : null
+      // Already-current archives open without any write, including on browsers
+      // that can read the saved data but lack a shared write lock.
+      if (Number(version) !== SCHEMA_VERSION) await this.migrate()
+    } catch (error) {
+      await wasm.abandon()
+      this.driver = null
+      this.wasm = null
+      this.persistence = null
+      throw error
+    }
   }
 
   /** Apply the schema; bump-safe for future versions. */
-  private async migrate(): Promise<void> {
+  private async migrate(restoring = false): Promise<void> {
     const driver = this.driver
     if (!driver) throw new Error('Engine not initialised')
     await driver.exec(SCHEMA_SQL)
@@ -480,6 +535,14 @@ export class LocalEngine {
       "SELECT value FROM _meta WHERE key = 'schema_version'"
     )
     const current = row as string | null
+    if (driver.needsFlush && (restoring || current == null)) {
+      // Keep raw SQLite rollback-compatible, but give each freshly created or
+      // restored image a unique identity so old tabs cannot pass the fence.
+      await driver.run(
+        "INSERT OR REPLACE INTO _meta (key, value) VALUES ('browser_snapshot_identity', ?)",
+        [crypto.randomUUID()]
+      )
+    }
     if (current == null) {
       await driver.run(
         "INSERT INTO _meta (key, value) VALUES ('schema_version', ?)",
@@ -498,6 +561,12 @@ export class LocalEngine {
       await this.flush()
     }
     await this.flush()
+  }
+
+  /** Fail before staging writes to another store if the browser archive is read-only. */
+  assertWritable(): void {
+    this.assertDriver()
+    if (this.wasm && !this.wasm.canPersist) throw new Error('Local database is read-only in this browser')
   }
 
   isReady(): boolean {
@@ -576,6 +645,7 @@ export class LocalEngine {
       this.saveTimer = null
     }
     const driver = this.assertDriver()
+    this.assertWritable()
     this.driver = null // Block mutations while closing/deleting/initializing.
     this.wasm = null
     this.readyPromise = null
@@ -612,16 +682,29 @@ export class LocalEngine {
     const driver = this.assertDriver()
     await driver.importSnapshot(bytes)
     // Idempotent schema guard (older snapshots migrate forward) + persist.
-    await this.migrate()
+    await this.migrate(true)
+  }
+
+  private flushInBackground(): void {
+    void this.flush().catch((error: unknown) => {
+      // A debounced mutation can otherwise appear saved when its write was
+      // refused. Keep strict behavior for explicit callers, and dedupe notices.
+      const message = error instanceof Error && error.message.startsWith('Saved database changed in another tab')
+        ? error.message
+        : 'Local changes were not saved. Keep this tab open and export a backup before reloading.'
+      void import('sonner').then(({ toast }) => {
+        toast.error(message, { id: 'wa-device-persistence', duration: 15000 })
+      }).catch(() => console.warn(message))
+    })
   }
 
   /** Register page-level flush hooks (call once after first ready()). */
   installLifecycleHooks(): void {
     if (typeof window === 'undefined') return
     // Native persists write-through; only the WASM driver needs flushes.
-    window.addEventListener('pagehide', () => void this.flush())
+    window.addEventListener('pagehide', () => this.flushInBackground())
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') void this.flush()
+      if (document.visibilityState === 'hidden') this.flushInBackground()
     })
   }
 
