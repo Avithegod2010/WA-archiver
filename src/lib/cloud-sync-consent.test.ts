@@ -183,7 +183,7 @@ describe('cloud sync consent', () => {
     complete(await backup())
     expect(await queued).toEqual({ pushed: false })
     expect(sent).toHaveLength(0)
-    globalThis.fetch = (async () => Response.json({ ok: false, status: 500 })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ ok: false, status: 500 })) as unknown as typeof fetch
     await expect(pushToCloud(manual, '{"chats":[]}', 'replacement-mock-passphrase')).rejects.toThrow()
     saveCloudSyncConfig(old)
     expect(getCloudSyncConfig()?.autoPush).toBe(false)

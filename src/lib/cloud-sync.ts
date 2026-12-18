@@ -999,13 +999,13 @@ export function filterBackupJson(
     const parsed = JSON.parse(backupJson) as { chats?: unknown }
     if (!Array.isArray(parsed.chats)) return failSelection()
     const wanted = new Set(ids)
-    parsed.chats = parsed.chats.filter((c) => {
+    const chats = parsed.chats.filter((c) => {
       if (!c || typeof c !== 'object') return false
       const id = (c as { id?: unknown }).id
       return typeof id === 'string' && wanted.has(id)
     })
-    if (!parsed.chats.length) return failSelection()
-    return JSON.stringify(parsed)
+    if (!chats.length) return failSelection()
+    return JSON.stringify({ ...parsed, chats })
   } catch {
     return failSelection()
   }

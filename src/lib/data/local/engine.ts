@@ -112,7 +112,7 @@ async function withBrowserWriteLock<T>(action: () => Promise<T>): Promise<T> {
 async function readBrowserImages(): Promise<BrowserImages> {
   // Read OPFS whenever we can, even if this context cannot write to it.
   return Promise.all([
-    navigator.storage?.getDirectory ? opfsRead().catch((error) => {
+    typeof navigator.storage?.getDirectory === 'function' ? opfsRead().catch((error) => {
       if (error instanceof DOMException && error.name === 'NotFoundError') return null
       throw error
     }) : Promise.resolve(null),
@@ -442,7 +442,7 @@ class WasmDriver implements EngineDriver {
     // No in-flight save may recreate a file after it is removed.
     await this.abandon()
     await withBrowserWriteLock(async () => {
-      if (navigator.storage?.getDirectory) await opfsDelete()
+      if (typeof navigator.storage?.getDirectory === 'function') await opfsDelete()
       if (typeof indexedDB !== 'undefined') {
         const db = await idbOpen()
         try {
