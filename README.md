@@ -4,7 +4,7 @@
 
 <p><strong>Open exported WhatsApp chats, play voice notes and explore chat stats on your device.</strong></p>
 
-<p><strong><a href="https://avithegod2010.github.io/WA-archiver/app/">💬 Try demo chats</a></strong> · <a href="https://github.com/Avithegod2010/WA-archiver/releases/latest">⬇️ Download Android APK</a> · <a href="docs/user-guide.md">📖 User guide</a></p>
+<p><strong><a href="https://avithegod2010.github.io/WA-archiver/app/">Open the web app</a></strong> · <a href="https://github.com/Avithegod2010/WA-archiver/releases/latest">Android releases</a> · <a href="docs/user-guide.md">📖 User guide</a></p>
 
 </div>
 
@@ -13,6 +13,8 @@
 <p align="center">
   <a href="https://avithegod2010.github.io/WA-archiver/app/"><img src="chat-view-light-detail.png" width="400" alt="Cropped light-mode demo conversation with messages and a media card" /></a>
 </p>
+
+<p align="center"><sub>Choose <strong>Try demo chats</strong> on the welcome screen to explore sample messages without uploading a chat export.</sub></p>
 
 <details>
 <summary>Project illustration</summary>
@@ -23,8 +25,6 @@
 </picture>
 
 </details>
-
-<p align="center"><sub>Open the web app and choose <strong>Try demo chats</strong> to explore sample messages.</sub></p>
 
 ## 🤔 What is this?
 
