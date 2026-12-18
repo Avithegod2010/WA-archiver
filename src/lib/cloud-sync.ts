@@ -50,10 +50,36 @@ import {
 import {
   isNetworkFeatureAllowed,
   networkBlockedMessage,
+  subscribePrivacy,
 } from '@/lib/privacy-settings'
+import { combineAbortSignals, requestTimeoutSignal } from './request-signals'
 import { ensureFreshGdriveToken } from './gdrive-oauth'
 
 const CONFIG_KEY = 'wa-viewer:cloud-sync'
+const CONSENT_KEY = 'wa-viewer:cloud-sync-consent'
+const AUTO_PUSH_CANCELLED = 'Automatic cloud sync was turned off'
+let autoPushDisabledInSession = false
+const autoPushJobs = new Set<AbortController>()
+
+function cancelAutoPushJobs(): void {
+  for (const job of autoPushJobs) job.abort()
+}
+
+function sameAutoPushScope(a: CloudSyncConfig, b: CloudSyncConfig): boolean {
+  const scope = (c: CloudSyncConfig) => [
+    providerOf(c), c.url, c.filename,
+    c.username, c.password,
+    c.s3Region ?? '', c.s3Bucket ?? '', c.s3AccessKey ?? '',
+    c.s3SecretKey ?? '', c.s3Endpoint ?? '', c.s3Prefix ?? '',
+    c.gdriveFolderId ?? '', c.gdriveClientId ?? '', c.gdriveClientSecret ?? '',
+    c.gdriveRefreshToken || c.gdriveToken || '',
+    c.syncSelectedOnly === true, [...(c.syncChatIds ?? [])].sort(),
+    c.historyKeep ?? 0, c.incremental === true,
+  ]
+  return JSON.stringify(scope(a)) === JSON.stringify(scope(b))
+}
+
+type RequestSignal = (timeoutMs: number) => AbortSignal
 
 export type CloudProvider = 'webdav' | 'gdrive' | 's3'
 
@@ -98,7 +124,9 @@ export interface CloudSyncConfig {
   autoPush?: boolean
   /** Sync passphrase kept device-local ONLY when autoPush is on. */
   syncPassphrase?: string
-  /** v1.9 — only push the chats selected below (empty list = all). */
+  /** Identifies a particular opt-in across tabs, even if its scope repeats. */
+  autoPushConsentId?: string
+  /** v1.9 — only push the chats selected below. */
   syncSelectedOnly?: boolean
   /** Chat ids included when syncSelectedOnly is on. */
   syncChatIds?: string[]
@@ -114,6 +142,14 @@ export function getCloudSyncConfig(): CloudSyncConfig | null {
     const raw = window.localStorage.getItem(CONFIG_KEY)
     if (!raw) return null
     const v = JSON.parse(raw) as Partial<CloudSyncConfig>
+    let grant: { id?: unknown; passphrase?: unknown } | null = null
+    try {
+      grant = JSON.parse(window.localStorage.getItem(CONSENT_KEY) ?? 'null')
+    } catch { /* An unreadable grant disables Auto-push, not manual settings. */ }
+    const passphrase = !autoPushDisabledInSession && typeof v.autoPushConsentId === 'string' &&
+      grant?.id === v.autoPushConsentId && typeof grant.passphrase === 'string'
+      ? grant.passphrase : ''
+    const active = passphrase.length >= 8
     if (typeof v.url !== 'string' || !v.url) return null
     return {
       provider:
@@ -145,9 +181,9 @@ export function getCloudSyncConfig(): CloudSyncConfig | null {
         typeof v.historyKeep === 'number' && v.historyKeep >= 0
           ? Math.min(v.historyKeep, 30)
           : 0,
-      autoPush: v.autoPush === true,
-      syncPassphrase:
-        typeof v.syncPassphrase === 'string' ? v.syncPassphrase : '',
+      autoPush: active,
+      syncPassphrase: active ? passphrase : '',
+      autoPushConsentId: active ? v.autoPushConsentId : undefined,
       syncSelectedOnly: v.syncSelectedOnly === true,
       syncChatIds: Array.isArray(v.syncChatIds)
         ? v.syncChatIds.filter((x): x is string => typeof x === 'string')
@@ -161,15 +197,105 @@ export function getCloudSyncConfig(): CloudSyncConfig | null {
   }
 }
 
-export function saveCloudSyncConfig(cfg: CloudSyncConfig): void {
-  if (typeof window === 'undefined') return
-  window.localStorage.setItem(CONFIG_KEY, JSON.stringify(cfg))
+function writeCloudSyncConfig(cfg: CloudSyncConfig): CloudSyncConfig {
+  const next = {
+    ...cfg,
+    autoPush: cfg.autoPush === true,
+    syncPassphrase: cfg.autoPush ? cfg.syncPassphrase : undefined,
+    autoPushConsentId: cfg.autoPush ? cfg.autoPushConsentId : undefined,
+  }
+  if (typeof window !== 'undefined') {
+    // Ordinary settings may retain an ID, but never write the grant or key.
+    window.localStorage.setItem(CONFIG_KEY, JSON.stringify({
+      ...next, autoPush: false, syncPassphrase: undefined,
+    }))
+  }
+  return next
+}
+
+/** General settings writes must never enable auto-push or resurrect stale consent. */
+export function saveCloudSyncConfig(cfg: CloudSyncConfig): CloudSyncConfig {
+  const saved = getCloudSyncConfig()
+  const keepConsent = !!saved?.autoPush && sameAutoPushScope(saved, cfg)
+  if (saved?.autoPush && !keepConsent) {
+    disableCloudAutoPush()
+  }
+  const written = writeCloudSyncConfig({
+    ...cfg,
+    autoPush: keepConsent,
+    syncPassphrase: keepConsent ? saved.syncPassphrase : undefined,
+    autoPushConsentId: keepConsent ? saved.autoPushConsentId : undefined,
+  })
+  return getCloudSyncConfig() ?? written
+}
+
+/** Save the chosen upload scope and revoke stale consent before any manual upload work. */
+export function prepareManualCloudPush(cfg: CloudSyncConfig, passphrase: string): CloudSyncConfig {
+  const saved = getCloudSyncConfig()
+  if (saved?.autoPush && saved.syncPassphrase !== passphrase) {
+    disableCloudAutoPush()
+  }
+  return saveCloudSyncConfig(cfg)
+}
+
+/** Persist results only for the configuration that started the async operation. */
+export function recordCloudSyncResult(
+  expected: CloudSyncConfig | null,
+  operated: CloudSyncConfig,
+  time: Pick<CloudSyncConfig, 'lastPushAt' | 'lastPullAt'>
+): CloudSyncConfig | null {
+  const current = getCloudSyncConfig()
+  if (JSON.stringify(current) !== JSON.stringify(expected)) return current
+  return saveCloudSyncConfig({
+    ...operated,
+    lastPushAt: time.lastPushAt ?? current?.lastPushAt,
+    lastPullAt: time.lastPullAt ?? current?.lastPullAt,
+  })
+}
+
+/** Only an explicit enable action can grant consent and keep a passphrase. */
+export function enableCloudAutoPush(
+  cfg: CloudSyncConfig,
+  passphrase: string
+): CloudSyncConfig {
+  if (!cfg.url || passphrase.length < 8) {
+    throw new Error('Configure a cloud destination and enter an encryption passphrase first')
+  }
+  if (cfg.syncSelectedOnly && !cfg.syncChatIds?.length) {
+    throw new Error('Select at least one chat before enabling selected-only Auto-push')
+  }
+  if (!isNetworkFeatureAllowed('cloudSync')) {
+    throw new Error(networkBlockedMessage('cloudSync'))
+  }
+  cancelAutoPushJobs()
+  const autoPushConsentId = Array.from(crypto.getRandomValues(new Uint8Array(16))).join('.')
+  // Store the grant first; a revocation during the settings write must win.
+  if (typeof window !== 'undefined') {
+    window.localStorage.setItem(CONSENT_KEY, JSON.stringify({ id: autoPushConsentId, passphrase }))
+  }
+  const next = writeCloudSyncConfig({
+    ...cfg, autoPush: true, syncPassphrase: passphrase, autoPushConsentId,
+  })
+  autoPushDisabledInSession = false
+  return getCloudSyncConfig() ?? next
+}
+
+/** Stop this session first, even when local storage cannot persist the change. */
+export function disableCloudAutoPush(): CloudSyncConfig | null {
+  autoPushDisabledInSession = true
+  cancelAutoPushJobs()
+  if (typeof window !== 'undefined') window.localStorage.setItem(CONSENT_KEY, 'null')
+  autoPushDisabledInSession = false
+  return getCloudSyncConfig()
 }
 
 /** Remove every saved provider credential + passphrase from this device. */
 export function forgetCloudSyncConfig(): void {
+  autoPushDisabledInSession = true
+  cancelAutoPushJobs()
   if (typeof window === 'undefined') return
   try {
+    window.localStorage.removeItem(CONSENT_KEY)
     window.localStorage.removeItem(CONFIG_KEY)
   } catch {
     /* storage unavailable */
@@ -251,7 +377,10 @@ export function proxyAvailable(): boolean {
 
 type ProxyAction = 'test' | 'push' | 'pull' | 'list' | 'delete'
 
-interface ProxyRequest extends Partial<CloudSyncConfig> {
+interface ProxyRequest extends Pick<CloudSyncConfig,
+  'provider' | 'filename' | 's3Region' | 's3Bucket' | 's3AccessKey' |
+  's3SecretKey' | 's3Endpoint' | 's3Prefix' | 'gdriveToken' | 'gdriveFolderId'
+> {
   action: ProxyAction
   url: string
   username: string
@@ -271,12 +400,12 @@ interface ProxyResponse {
 }
 
 /** Server-proxy transport (web mode). */
-async function proxyRequest(req: ProxyRequest): Promise<ProxyResponse> {
+async function proxyRequest(req: ProxyRequest, requestSignal: RequestSignal): Promise<ProxyResponse> {
   const res = await fetch('/api/cloud-sync', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
-    signal: AbortSignal.timeout(90_000),
+    signal: requestSignal(90_000),
   })
   const out = (await res.json().catch(() => null)) as ProxyResponse | null
   // null → treated as a transport failure at the call sites
@@ -289,7 +418,8 @@ async function directWebdav(
   action: ProxyAction,
   cfg: CloudSyncConfig,
   target: string,
-  payload?: string
+  payload: string | undefined,
+  requestSignal: RequestSignal
 ): Promise<ProxyResponse> {
   const base = cfg.url.replace(/\/+$/, '')
   const isList = action === 'list'
@@ -311,7 +441,7 @@ async function directWebdav(
               : 'PROPFIND',
       headers,
       body: action === 'push' ? payload : undefined,
-      signal: AbortSignal.timeout(90_000),
+      signal: requestSignal(90_000),
     })
     const text =
       action === 'pull' || isList ? await res.text().catch(() => '') : ''
@@ -364,7 +494,8 @@ async function directS3(
   action: ProxyAction,
   cfg: CloudSyncConfig,
   target: string,
-  payload?: string
+  payload: string | undefined,
+  requestSignal: RequestSignal
 ): Promise<ProxyResponse> {
   const creds = s3Creds(cfg)
   if (!creds) {
@@ -374,6 +505,7 @@ async function directS3(
   try {
     if (action === 'list') {
       const res = await s3SignedFetch(creds, {
+        requestSignal,
         method: 'GET',
         baseUrl,
         key: '',
@@ -391,6 +523,7 @@ async function directS3(
       // v1.9 — huge envelopes go through the S3 multipart API (device mode).
       try {
         await s3MultipartUploadStrings(creds, {
+          requestSignal,
           key: s3Key(cfg, target),
           payload: payload ?? '',
         })
@@ -406,6 +539,7 @@ async function directS3(
     const method =
       action === 'push' ? 'PUT' : action === 'pull' ? 'GET' : 'DELETE'
     const res = await s3SignedFetch(creds, {
+      requestSignal,
       method,
       baseUrl,
       key: s3Key(cfg, target),
@@ -438,6 +572,7 @@ function parseS3List(xml: string): string[] {
 async function gdriveFetch(
   cfg: CloudSyncConfig,
   path: string,
+  requestSignal: RequestSignal,
   init?: { method?: string; body?: BodyInit; headers?: Record<string, string> }
 ): Promise<Response> {
   return fetch(`${GDRIVE_API}${path}`, {
@@ -446,14 +581,15 @@ async function gdriveFetch(
       Authorization: `Bearer ${cfg.gdriveToken ?? ''}`,
       ...(init?.headers ?? {}),
     },
-    signal: AbortSignal.timeout(90_000),
+    signal: requestSignal(90_000),
   })
 }
 
 /** Find the fileId for a file name (optional parent folder). */
 async function gdriveFindId(
   cfg: CloudSyncConfig,
-  name: string
+  name: string,
+  requestSignal: RequestSignal
 ): Promise<string | null> {
   const q = [
     `name = '${name.replace(/'/g, "\\'")}'`,
@@ -464,7 +600,8 @@ async function gdriveFindId(
     .join(' and ')
   const res = await gdriveFetch(
     cfg,
-    `/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=5&spaces=drive`
+    `/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=5&spaces=drive`,
+    requestSignal
   )
   if (!res.ok) return null
   const data = (await res.json().catch(() => null)) as {
@@ -477,21 +614,22 @@ async function directGdrive(
   action: ProxyAction,
   cfg: CloudSyncConfig,
   target: string,
-  payload?: string
+  payload: string | undefined,
+  requestSignal: RequestSignal
 ): Promise<ProxyResponse> {
   if (!cfg.gdriveToken) {
     return { ok: false, error: 'Google Drive access token missing' }
   }
   try {
     if (action === 'test') {
-      const res = await gdriveFetch(cfg, '/about?fields=user')
+      const res = await gdriveFetch(cfg, '/about?fields=user', requestSignal)
       return { ok: res.ok, status: res.status }
     }
     if (action === 'list' || action === 'delete') {
-      const id = await gdriveFindId(cfg, target)
+      const id = await gdriveFindId(cfg, target, requestSignal)
       if (action === 'delete') {
         if (!id) return { ok: true, status: 204 }
-        const res = await gdriveFetch(cfg, `/files/${id}`, { method: 'DELETE' })
+        const res = await gdriveFetch(cfg, `/files/${id}`, requestSignal, { method: 'DELETE' })
         return { ok: res.ok || res.status === 204, status: res.status }
       }
       // list: match the filename prefix via name contains
@@ -506,7 +644,8 @@ async function directGdrive(
         .join(' and ')
       const res = await gdriveFetch(
         cfg,
-        `/files?q=${encodeURIComponent(q)}&fields=files(name)&pageSize=100&spaces=drive`
+        `/files?q=${encodeURIComponent(q)}&fields=files(name)&pageSize=100&spaces=drive`,
+        requestSignal
       )
       const data = (await res.json().catch(() => null)) as {
         files?: { name: string }[]
@@ -518,7 +657,7 @@ async function directGdrive(
       }
     }
     if (action === 'push') {
-      const id = await gdriveFindId(cfg, target)
+      const id = await gdriveFindId(cfg, target, requestSignal)
       if (id) {
         // Overwrite the media of an existing file (metadata stays)
         const res = await fetch(
@@ -530,7 +669,7 @@ async function directGdrive(
               'Content-Type': 'application/json',
             },
             body: payload,
-            signal: AbortSignal.timeout(90_000),
+            signal: requestSignal(90_000),
           }
         )
         return { ok: res.ok, status: res.status }
@@ -553,15 +692,15 @@ async function directGdrive(
           method: 'POST',
           headers: { Authorization: `Bearer ${cfg.gdriveToken ?? ''}` },
           body: form,
-          signal: AbortSignal.timeout(90_000),
+          signal: requestSignal(90_000),
         }
       )
       return { ok: res.ok, status: res.status }
     }
     // pull
-    const id = await gdriveFindId(cfg, target)
+    const id = await gdriveFindId(cfg, target, requestSignal)
     if (!id) return { ok: false, status: 404, error: 'File not found in Drive' }
-    const res = await gdriveFetch(cfg, `/files/${id}?alt=media`)
+    const res = await gdriveFetch(cfg, `/files/${id}?alt=media`, requestSignal)
     const text = await res.text().catch(() => '')
     return { ok: res.ok, status: res.status, text }
   } catch (err) {
@@ -580,15 +719,16 @@ async function directRequest(
   action: ProxyAction,
   cfg: CloudSyncConfig,
   target: string,
-  payload?: string
+  payload: string | undefined,
+  requestSignal: RequestSignal
 ): Promise<ProxyResponse> {
   switch (providerOf(cfg)) {
     case 's3':
-      return directS3(action, cfg, target, payload)
+      return directS3(action, cfg, target, payload, requestSignal)
     case 'gdrive':
-      return directGdrive(action, cfg, target, payload)
+      return directGdrive(action, cfg, target, payload, requestSignal)
     default:
-      return directWebdav(action, cfg, target, payload)
+      return directWebdav(action, cfg, target, payload, requestSignal)
   }
 }
 
@@ -596,8 +736,15 @@ async function request(
   action: ProxyAction,
   cfg: CloudSyncConfig,
   payload?: string,
-  target?: string
+  target?: string,
+  autoPushSignal?: RequestSignal
 ): Promise<ProxyResponse> {
+  const requestSignal = (timeoutMs: number) => {
+    if (!isNetworkFeatureAllowed('cloudSync')) {
+      throw new Error(networkBlockedMessage('cloudSync'))
+    }
+    return autoPushSignal?.(timeoutMs) ?? requestTimeoutSignal(timeoutMs)
+  }
   // Privacy Center — every cloud operation (test / push / pull / list /
   // snapshot) funnels through here, so one guard covers the whole feature.
   if (!isNetworkFeatureAllowed('cloudSync')) {
@@ -606,23 +753,35 @@ async function request(
   // Google Drive refresh-token flow (v1.9): rotate the access token when it
   // is (about to be) expired - the caller persists the returned config.
   if (providerOf(cfg) === 'gdrive') {
-    cfg = await ensureFreshGdriveToken(cfg)
+    cfg = await ensureFreshGdriveToken(cfg, requestSignal)
   }
   const file = target ?? cfg.filename
   if (proxyAvailable()) {
+    const provider = providerOf(cfg)
+    // The self-hosted server gets only the active provider's required fields.
+    // Never serialize the local passphrase, OAuth refresh credentials or chat IDs.
     const viaProxy = await proxyRequest({
-      ...cfg,
+      provider,
       action,
       url: cloudFileUrl(cfg),
-      username: cfg.username,
-      password: cfg.password,
+      filename: cfg.filename,
+      username: provider === 'webdav' ? cfg.username : '',
+      password: provider === 'webdav' ? cfg.password : '',
+      ...(provider === 's3' ? {
+        s3Region: cfg.s3Region, s3Bucket: cfg.s3Bucket,
+        s3AccessKey: cfg.s3AccessKey, s3SecretKey: cfg.s3SecretKey,
+        s3Endpoint: cfg.s3Endpoint, s3Prefix: cfg.s3Prefix,
+      } : {}),
+      ...(provider === 'gdrive' ? {
+        gdriveToken: cfg.gdriveToken, gdriveFolderId: cfg.gdriveFolderId,
+      } : {}),
       payload,
       target: file,
-    })
+    }, requestSignal)
     if (viaProxy) return viaProxy
     // Proxy unreachable (unlikely in web mode) — fall through to direct.
   }
-  return directRequest(action, cfg, file, payload)
+  return directRequest(action, cfg, file, payload, requestSignal)
 }
 
 // ---------------------------------------------------------------------------
@@ -659,8 +818,11 @@ export async function testCloudConnection(
 }
 
 /** List remote snapshot names matching the configured file's base name. */
-export async function listSnapshots(cfg: CloudSyncConfig): Promise<string[]> {
-  const res = await request('list', cfg)
+export async function listSnapshots(
+  cfg: CloudSyncConfig,
+  autoPushSignal?: RequestSignal
+): Promise<string[]> {
+  const res = await request('list', cfg, undefined, undefined, autoPushSignal)
   if (!res.ok || !res.names) return []
   return res.names
     .filter((n) => isSnapshotName(n, cfg.filename))
@@ -668,8 +830,12 @@ export async function listSnapshots(cfg: CloudSyncConfig): Promise<string[]> {
     .reverse() // newest stamp first
 }
 
-async function deleteRemote(cfg: CloudSyncConfig, name: string): Promise<void> {
-  await request('delete', cfg, undefined, name)
+async function deleteRemote(
+  cfg: CloudSyncConfig,
+  name: string,
+  autoPushSignal?: RequestSignal
+): Promise<void> {
+  await request('delete', cfg, undefined, name, autoPushSignal)
 }
 
 /**
@@ -682,10 +848,16 @@ export async function pushToCloud(
   cfg: CloudSyncConfig,
   backupJson: string,
   passphrase: string,
-  opts?: { history?: boolean }
+  opts?: { history?: boolean; autoPushSignal?: RequestSignal }
 ): Promise<number> {
+  // Guard non-UI callers as well. Never let an old automatic key survive a
+  // manual push with a different key, even if the manual upload later fails.
+  const saved = opts?.autoPushSignal ? null : getCloudSyncConfig()
+  if (saved?.autoPush && (!sameAutoPushScope(saved, cfg) || saved.syncPassphrase !== passphrase)) {
+    disableCloudAutoPush()
+  }
   const envelope = await encryptToSyncFile(backupJson, passphrase)
-  const res = await request('push', cfg, envelope)
+  const res = await request('push', cfg, envelope, undefined, opts?.autoPushSignal)
   if (!res.ok) {
     throw new Error(
       res.error ?? `Upload failed (status ${res.status ?? 'network'})`
@@ -709,18 +881,19 @@ export async function pushToCloud(
         plan.kind === 'delta'
           ? await encryptToSyncFile(plan.deltaJson ?? '', passphrase)
           : envelope
-      await request('push', cfg, payload, snap)
+      const snapshotResult = await request('push', cfg, payload, snap, opts?.autoPushSignal)
+      if (!snapshotResult.ok) return Date.now()
       // Manifest only advances once the snapshot actually landed.
       await import('./sync-delta').then((m) =>
         m.saveDeltaManifest(plan.manifest)
       )
       // The chain files must survive pruning (a delta without its parent
       // is unrestorable) — keep = N snapshots + the whole current chain.
-      const snaps = await listSnapshots(cfg)
+      const snaps = await listSnapshots(cfg, opts?.autoPushSignal)
       const chain = new Set(plan.manifest.chain)
       const prunable = snaps.filter((n) => !chain.has(n))
       for (const old of prunable.slice(Math.max(keep, chain.size))) {
-        await deleteRemote(cfg, old)
+        await deleteRemote(cfg, old, opts?.autoPushSignal)
       }
     } catch {
       /* history is best-effort — the live copy succeeded */
@@ -810,7 +983,7 @@ export interface AutoPushOutcome {
 /**
  * v1.9 — selective per-chat cloud sync. When the config restricts the sync
  * to a set of chats, `backupJson` is filtered down to those chats before
- * encryption/upload (envelopes stay small). No selection = untouched input.
+ * encryption/upload (envelopes stay small). Selected-only sync fails closed.
  */
 export function filterBackupJson(
   backupJson: string,
@@ -818,19 +991,23 @@ export function filterBackupJson(
 ): string {
   if (!cfg.syncSelectedOnly) return backupJson
   const ids = cfg.syncChatIds ?? []
-  if (ids.length === 0) return backupJson
+  const failSelection = () => {
+    throw new Error('No selected chats could be backed up')
+  }
+  if (ids.length === 0) return failSelection()
   try {
     const parsed = JSON.parse(backupJson) as { chats?: unknown }
-    if (!Array.isArray(parsed.chats)) return backupJson
+    if (!Array.isArray(parsed.chats)) return failSelection()
     const wanted = new Set(ids)
-    parsed.chats = parsed.chats.filter((c) => {
+    const chats = parsed.chats.filter((c) => {
       if (!c || typeof c !== 'object') return false
       const id = (c as { id?: unknown }).id
       return typeof id === 'string' && wanted.has(id)
     })
-    return JSON.stringify(parsed)
+    if (!chats.length) return failSelection()
+    return JSON.stringify({ ...parsed, chats })
   } catch {
-    return backupJson
+    return failSelection()
   }
 }
 
@@ -843,27 +1020,46 @@ export function filterBackupJson(
 export async function autoPushIfEnabled(
   data: { exportBackup(): Promise<Blob> }
 ): Promise<AutoPushOutcome> {
-  let cfg: CloudSyncConfig | null = null
-  try {
-    cfg = getCloudSyncConfig()
-  } catch {
-    return { pushed: false }
-  }
-  if (!cfg?.autoPush || !cfg.url) return { pushed: false }
+  const cfg = getCloudSyncConfig()
+  if (!cfg?.autoPush || !isNetworkFeatureAllowed('cloudSync')) return { pushed: false }
   const pass = cfg.syncPassphrase ?? ''
   if (pass.length < 8) {
     return { pushed: false, error: 'Auto-push has no saved passphrase yet' }
   }
+
+  const controller = new AbortController()
+  autoPushJobs.add(controller)
+  const checkConsent = () => {
+    const current = getCloudSyncConfig()
+    if (!current?.autoPush || current.syncPassphrase !== pass ||
+        current.autoPushConsentId !== cfg.autoPushConsentId ||
+        !sameAutoPushScope(cfg, current) || !isNetworkFeatureAllowed('cloudSync')) {
+      controller.abort()
+    }
+    return controller.signal.aborted ? null : current
+  }
+  // Privacy toggles and cross-tab storage changes can cancel active uploads.
+  const unsubscribe = subscribePrivacy(() => { checkConsent() })
+  const autoPushSignal: RequestSignal = (timeoutMs) => {
+    if (!checkConsent()) throw new Error(AUTO_PUSH_CANCELLED)
+    return combineAbortSignals(controller.signal, requestTimeoutSignal(timeoutMs))
+  }
   try {
     const blob = await data.exportBackup()
+    if (!checkConsent()) return { pushed: false }
     const json = filterBackupJson(await blob.text(), cfg)
-    const at = await pushToCloud(cfg, json, pass, { history: true })
-    saveCloudSyncConfig({ ...cfg, lastPushAt: at })
-    return { pushed: true }
-  } catch (err) {
-    return {
-      pushed: false,
-      error: err instanceof Error ? err.message : 'Auto-push failed',
-    }
+    if (!checkConsent()) return { pushed: false }
+    const at = await pushToCloud(cfg, json, pass, { history: true, autoPushSignal })
+    const current = checkConsent()
+    if (current) saveCloudSyncConfig({ ...current, lastPushAt: at })
+    return { pushed: !!current }
+  } catch {
+    // Transport errors can contain provider details. Keep diagnostics generic.
+    return controller.signal.aborted
+      ? { pushed: false }
+      : { pushed: false, error: 'Auto-push could not complete; retry manually in Cloud Sync' }
+  } finally {
+    unsubscribe()
+    autoPushJobs.delete(controller)
   }
 }

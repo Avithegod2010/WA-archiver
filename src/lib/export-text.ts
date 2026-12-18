@@ -1,4 +1,5 @@
-import { quoteSnippet } from './whatsapp-roundtrip'
+import type { TranscriptMessage } from './data/types'
+import { quoteSnippet, truncateUtf16 } from './whatsapp-roundtrip'
 
 function pad(n: number): string {
   return String(n).padStart(2, '0')
@@ -18,6 +19,17 @@ export interface ExportMessage {
   reactions?: Record<string, string[]> | null
   /** Reply thread — re-exported as a `[Replied to Sender: quoted]` prefix. */
   replyTo?: { sender: string; body: string } | null
+}
+
+/** Preserve all TXT-supported fields from the shared transcript DTO. */
+export function transcriptToExportMessage(row: TranscriptMessage): ExportMessage {
+  const date = new Date(row.ts)
+  const scheduled = row.scheduledFor ? new Date(row.scheduledFor) : null
+  return {
+    ...row,
+    ts: Number.isNaN(date.getTime()) ? new Date(0) : date,
+    scheduledFor: scheduled && !Number.isNaN(scheduled.getTime()) ? scheduled : null,
+  }
 }
 
 const FALLBACK_LABELS: Record<string, string> = {
@@ -72,6 +84,14 @@ function roundTripBody(m: ExportMessage): string {
   }
 }
 
+/** Reply prefix fields as encoded, keeping WhatsApp parser length limits. */
+export function exportReplyQuote(replyTo: NonNullable<ExportMessage['replyTo']>) {
+  return {
+    sender: truncateUtf16(replyTo.sender, 100).trim(),
+    body: quoteSnippet(replyTo.body || '', 200),
+  }
+}
+
 /**
  * Reconstructs a WhatsApp-format chat log from stored messages:
  *   dd/mm/yyyy, hh:mm - Sender: body
@@ -91,11 +111,13 @@ export function buildWhatsAppText(messages: ExportMessage[]): string {
     if (m.scheduledFor && !isNaN(m.scheduledFor.getTime())) {
       body = `[Scheduled for ${pad(m.scheduledFor.getDate())}/${pad(m.scheduledFor.getMonth() + 1)}/${m.scheduledFor.getFullYear()} ${pad(m.scheduledFor.getHours())}:${pad(m.scheduledFor.getMinutes())}] ${body}`
     }
-    if (m.replyTo?.sender) {
-      const quote = quoteSnippet(m.replyTo.body || '', 200)
-      body = `[Replied to ${m.replyTo.sender.slice(0, 100)}: ${quote}]\n${body}`
-    }
     if (m.edited) body += ' (edited)'
+    // Re-import removes the reply prefix before linking a reaction.
+    const target = truncateUtf16(body.replace(/\s*\n\s*/g, ' ').trim(), 160)
+    if (m.replyTo?.sender) {
+      const quote = exportReplyQuote(m.replyTo)
+      body = `[Replied to ${quote.sender}: ${quote.body}]\n${body}`
+    }
     const bodyLines = body.split('\n')
     const first = m.sender
       ? `${ts} - ${m.sender}: ${bodyLines[0]}`
@@ -105,13 +127,11 @@ export function buildWhatsAppText(messages: ExportMessage[]): string {
     // Reactions → separate rows in the REAL WhatsApp Android format
     // ("ts - Alice: reacted 👍 to \"body\"") so the parser folds them back
     // onto this message on import (see whatsapp-roundtrip.ts). The target
-    // snippet is taken from the FINAL decorated body (scheduled prefix /
-    // reply quote / "(edited)" suffix included) so the linker's
-    // startsWith match works on re-parse.
+    // snippet matches the re-parsed body without the resolved reply quote.
+    // Do not append an ellipsis: the parser matches an actual prefix.
     for (const [emoji, senders] of Object.entries(m.reactions ?? {})) {
       for (const by of senders) {
         if (!by) continue
-        const target = quoteSnippet(body, 160)
         lines.push(`${ts} - ${by}: reacted ${emoji || '👍'} to "${target}"`)
       }
     }
@@ -121,8 +141,7 @@ export function buildWhatsAppText(messages: ExportMessage[]): string {
 
 /** Sanitize a chat title into a safe download filename fragment. */
 export function safeFileTitle(title: string): string {
-  return (title || 'chat')
-    .replace(/[^\p{L}\p{N}\p{M}\- ]+/gu, '')
-    .trim()
-    .slice(0, 80)
+  return truncateUtf16(
+    (title || 'chat').replace(/[^\p{L}\p{N}\p{M}\- ]+/gu, '').trim(), 80
+  ) || 'chat'
 }

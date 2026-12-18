@@ -228,6 +228,28 @@ export function messageFingerprint(
   return `v2:${keyHex(parts.join('\u0000'))}`
 }
 
+/**
+ * Match one incoming occurrence to at most one existing row. Both device
+ * preview and commit use the same fingerprint and consume occurrences in
+ * source order. Rows repeated within an incoming export are not discarded.
+ */
+export function makeOccurrenceMatcher<T extends FingerprintMessage>(
+  existing: readonly T[],
+  opts?: FingerprintOptions
+): (incoming: FingerprintMessage) => T | undefined {
+  const buckets = new Map<string, { rows: T[]; next: number }>()
+  for (const row of existing) {
+    const key = messageFingerprint(row, opts)
+    const bucket = buckets.get(key)
+    if (bucket) bucket.rows.push(row)
+    else buckets.set(key, { rows: [row], next: 0 })
+  }
+  return (incoming) => {
+    const bucket = buckets.get(messageFingerprint(incoming, opts))
+    if (bucket && bucket.next < bucket.rows.length) return bucket.rows[bucket.next++]
+  }
+}
+
 /** SHA-256 over the exact bytes supplied, lowercase hex. */
 export async function attachmentFingerprint(
   bytes: Uint8Array | ArrayBuffer
@@ -242,6 +264,7 @@ export async function attachmentFingerprint(
 /** Local extension: hashes of incoming attachment bytes, if already known. */
 interface FingerprintPreviewOptions extends FingerprintOptions {
   mediaHashes?: string[]
+  preserveMultiplicity?: boolean
 }
 
 function rows(list: FingerprintMessage[] | undefined): FingerprintMessage[] {
@@ -266,8 +289,8 @@ function rangeOf(list: FingerprintMessage[]): { lo: number; hi: number } {
 
 /**
  * Dry-run comparison of two transcripts. Nothing is written; incoming rows
- * are never mutated. In-batch duplicates are counted as duplicates so the
- * preview matches what the merge commit will actually insert.
+ * are never mutated. Device imports compare multiplicity against existing
+ * rows; the legacy server preview retains its in-batch duplicate behavior.
  */
 export function buildMergePreview(
   existing: FingerprintMessage[],
@@ -280,6 +303,7 @@ export function buildMergePreview(
   const conflicts: MergeConflict[] = []
 
   const seen = new Set<string>()
+  const matchOccurrence = opts?.preserveMultiplicity ? makeOccurrenceMatcher(old, opts) : null
   const slotIndex = new Map<string, FingerprintMessage>()
   const bodyIndex = new Map<string, FingerprintMessage>()
 
@@ -307,7 +331,7 @@ export function buildMergePreview(
     if (typeof m?.body === 'string' && m.body.length > BODY_CAP) longBodies++
 
     const key = messageFingerprint(m, opts)
-    if (seen.has(key)) {
+    if (matchOccurrence ? matchOccurrence(m) !== undefined : seen.has(key)) {
       duplicateCount++
       continue
     }

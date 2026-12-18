@@ -740,7 +740,7 @@ export function SettingsDialog({
       const at = Date.now()
       writeLastBackupAt(at)
       setLastBackupAt(at)
-      toast.success('Backup downloaded and verified')
+      toast.success('Messages backup downloaded and verified (no attachment files)')
       // Auto-push (v1.8.1): keep the cloud copy fresh after every export.
       void autoPushIfEnabled(data).then((r) => {
         if (r.pushed) toast.success('Cloud copy updated automatically')
@@ -1232,8 +1232,11 @@ export function SettingsDialog({
             {t('settings.section.backup')}
           </h3>
           <p className="text-[12px] leading-snug text-(--wa-text-2)">
-            Download all chats and messages as a JSON file, or restore from a
-            previous backup.
+            Back up chats, messages and attachment references, or restore a
+            previous messages backup. The actual photos, videos and other files
+            are not included, even when encrypted. Keep your original WhatsApp
+            exports and save important media separately before uninstalling or
+            clearing app storage.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
@@ -1248,7 +1251,7 @@ export function SettingsDialog({
               ) : (
                 <Download className="h-4 w-4" aria-hidden />
               )}
-              Download backup (.json)
+              Download messages backup (.json)
             </Button>
             <Button
               variant="outline"

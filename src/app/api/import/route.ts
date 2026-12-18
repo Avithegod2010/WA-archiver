@@ -301,7 +301,7 @@ export async function POST(req: NextRequest) {
       messages: parsed.messages.length,
       participants: parsed.participants.length,
     })
-  } catch (err) {
+  } catch {
     // Clean up half-imported chat on failure
     if (createdChatId) {
       try {
@@ -311,7 +311,7 @@ export async function POST(req: NextRequest) {
         /* ignore */
       }
     }
-    console.error('Import failed:', err)
+    console.error('archive-import-failed')
     return NextResponse.json(
       { error: 'Import failed. Please check the file and try again.' },
       { status: 500 }

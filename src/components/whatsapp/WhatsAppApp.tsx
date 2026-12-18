@@ -104,6 +104,16 @@ import { DemoPickerDialog } from './DemoPickerDialog'
 import { SettingsDialog } from './SettingsDialog'
 import { ShortcutsDialog } from './ShortcutsDialog'
 import { AppLock, LOCK_CHANGED_EVENT } from './AppLock'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { ImportPanel } from './ImportPanel'
 import { ImportHistoryDialog } from './ImportHistoryDialog'
 import { ArchiveHealthDialog } from './ArchiveHealthDialog'
@@ -209,6 +219,9 @@ function WhatsAppAppInner() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [importPanelOpen, setImportPanelOpen] = useState(false)
+  const [serverImportBatch, setServerImportBatch] = useState<File[] | null>(null)
+  const serverImportBatchRef = useRef<File[] | null>(null)
+  const pendingSharedImportsRef = useRef<Array<{ files: File[]; text?: string }>>([])
   const [importHistoryOpen, setImportHistoryOpen] = useState(false)
   const [healthOpen, setHealthOpen] = useState(false)
   const [communityOpen, setCommunityOpen] = useState(false)
@@ -869,7 +882,7 @@ function WhatsAppAppInner() {
     if (last) openChat(last)
   }, [openChat, mode])
 
-  const importFiles = useCallback(
+  const importConfirmedFiles = useCallback(
     async (files: File[]) => {
       if (files.length === 0) return
       setImporting(true)
@@ -933,6 +946,7 @@ function WhatsAppAppInner() {
                     error?: string
                     messages?: number
                     mediaFiles?: number
+                    missingAttachments?: number
                     chatId?: string
                     merged?: boolean
                     added?: number
@@ -944,6 +958,7 @@ function WhatsAppAppInner() {
                   return {
                     messages: json?.messages ?? 0,
                     mediaFiles: json?.mediaFiles ?? 0,
+                    missingAttachments: json?.missingAttachments,
                     chatId: json?.chatId,
                     merged: json?.merged,
                     added: json?.added,
@@ -964,7 +979,7 @@ function WhatsAppAppInner() {
             messagesAdded: result.merged ? (result.added ?? 0) : (result.messages ?? 0),
             duplicatesSkipped: result.duplicatesSkipped ?? 0,
             attachmentsAdded: result.mediaFiles ?? 0,
-            missingAttachments: 0,
+            missingAttachments: result.missingAttachments ?? 0,
             status: 'complete',
           })
           if (files.length === 1 && progressId) {
@@ -1061,31 +1076,54 @@ function WhatsAppAppInner() {
     [refreshChats, openChat, mode, t, data]
   )
 
+  const importFiles = useCallback(async (files: File[]) => {
+    if (!files.length) return
+    if (!modeResolved) {
+      toast.info(t('importDestination.resolving'))
+      return
+    }
+    if (mode === 'server') {
+      // Covers global drag-and-drop, batch selection and native file intents.
+      const batch = [...(serverImportBatchRef.current ?? []), ...files]
+      serverImportBatchRef.current = batch
+      setServerImportBatch(batch)
+      return
+    }
+    await importConfirmedFiles(files)
+  }, [mode, modeResolved, importConfirmedFiles, t])
+
   // Android intent router (A4): the Capacitor shell forwards VIEW/SEND intents
   // to window.__WA_INTENT__ (src/lib/intent-router.ts). Files reuse importFiles
   // (same pipeline as the import panel); raw shared text lands in Saved
   // Messages, mirroring the share-target fallback above.
   useEffect(() => {
     if (!mounted) return
+    function saveSharedText(text: string) {
+      void (async () => {
+        const savedId = await resolveSavedChatId()
+        if (!savedId) {
+          toast.error(t('shell.toast.savedMissingText'))
+          return
+        }
+        try {
+          await postTextToSaved(text)
+          toast.success(t('shell.toast.shared'))
+          void refreshChats()
+        } catch {
+          toast.error(t('shell.toast.shareTextFailed'))
+        }
+      })()
+    }
     installIntentRouter({
       onFiles: (files, text) => {
-        if (files.length > 0) void importFiles(files)
-        if (text) {
-          void (async () => {
-            const savedId = await resolveSavedChatId()
-            if (!savedId) {
-              toast.error(t('shell.toast.savedMissingText'))
-              return
-            }
-            try {
-              await postTextToSaved(text)
-              toast.success(t('shell.toast.shared'))
-              void refreshChats()
-            } catch {
-              toast.error(t('shell.toast.shareTextFailed'))
-            }
-          })()
+        // Android can deliver a cold-start share before the persisted
+        // transport is loaded. Do not discard it or use the initial default.
+        if (!modeResolved) {
+          pendingSharedImportsRef.current.push({ files, text })
+          return
         }
+        if (files.length > 0) void importFiles(files)
+        if (text) saveSharedText(text)
       },
       // Launcher shortcuts (Android 7.1+): long-press icon → surface.
       onShortcut: (target) => {
@@ -1106,7 +1144,13 @@ function WhatsAppAppInner() {
         }
       },
     })
-  }, [mounted, importFiles, resolveSavedChatId, postTextToSaved, refreshChats, openChat, t])
+    if (modeResolved && pendingSharedImportsRef.current.length) {
+      const queued = pendingSharedImportsRef.current.splice(0)
+      const files = queued.flatMap((item) => item.files)
+      if (files.length > 0) void importFiles(files)
+      for (const item of queued) if (item.text) saveSharedText(item.text)
+    }
+  }, [mounted, modeResolved, importFiles, resolveSavedChatId, postTextToSaved, refreshChats, openChat, t])
 
   const loadDemo = useCallback(() => {
     setDemoPickerOpen(true)
@@ -2076,6 +2120,46 @@ function WhatsAppAppInner() {
         onOpenChange={setImportPanelOpen}
         onImported={handleImportPanelImported}
       />
+
+      <AlertDialog
+        open={serverImportBatch !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            serverImportBatchRef.current = null
+            setServerImportBatch(null)
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('importDestination.confirm')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('importDestination.server')}.{' '}
+              {t('importDestination.files', { count: serverImportBatch?.length ?? 0 })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <ul className="max-h-40 overflow-auto break-all text-sm">
+            {serverImportBatch?.map((file, index) => <li key={index} dir="auto">{file.name}</li>)}
+          </ul>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={!modeResolved || mode !== 'server'}
+              onClick={(event) => {
+                if (!serverImportBatch || !modeResolved || mode !== 'server' ||
+                  serverImportBatchRef.current !== serverImportBatch) {
+                  event.preventDefault()
+                  return
+                }
+                serverImportBatchRef.current = null
+                void importConfirmedFiles(serverImportBatch)
+              }}
+            >
+              {t('importDestination.upload')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* v1.10 archive engine — history / recovery and health diagnostics */}
       <ImportHistoryDialog open={importHistoryOpen} onOpenChange={setImportHistoryOpen} />

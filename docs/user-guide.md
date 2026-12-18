@@ -42,6 +42,15 @@ chat (individual or group), with or without media.
 Multiple exports at once work fine; each becomes its own chat (or merges into
 an existing one with the same name).
 
+### Messages backups are not full archives
+
+Settings → Backup & restore and encrypted Cloud Sync save message records and
+attachment references, not attachment files. TXT downloads are readable
+transcripts, not backups: they can convey reaction and reply-quote markers, but
+do not include attachment files, exact timestamps, edit history or executable
+scheduled sends. Keep your original WhatsApp ZIPs and export important media
+separately before clearing app storage or uninstalling.
+
 ### v1.10 · Archive engine
 
 - **Advanced preview** — before committing, the preview shows participants,
@@ -121,6 +130,8 @@ feature before touching your own data.
   update toast. Downloads are verified with the published SHA-256 checksum.
 
 ## 5 · Move to a new device (data portability)
+
+Some rolling snapshots from older Android builds are unreadable or omit an empty table’s rows. WA Archiver refuses those restores without replacing your current archive. Keep the recovery copy, and use the original WhatsApp export or a portable archive backup if you still have one.
 
 Two files give you a complete migration:
 

@@ -57,6 +57,8 @@ export interface LocalImportResult {
   title: string
   messages: number
   mediaFiles: number
+  /** Distinct requested attachment names missing from this import. */
+  missingAttachments: number
   participants: number
   isGroup: boolean
   /** B1: messages actually written (differs from `messages` when dedup drops rows). */
@@ -65,6 +67,22 @@ export interface LocalImportResult {
   duplicatesSkipped: number
   /** B1: true when rows were merged into an existing chat. */
   merged: boolean
+}
+
+export function summarizeImportAttachments(
+  wanted: ReadonlySet<string>,
+  existing: ReadonlySet<string>,
+  staged: ReadonlyMap<string, string>,
+  linked: ReadonlySet<string>
+): Pick<LocalImportResult, 'mediaFiles' | 'missingAttachments'> {
+  let missingAttachments = 0
+  for (const name of wanted) {
+    const stagedName = staged.get(name)
+    if (!existing.has(name) && (!stagedName || !linked.has(stagedName))) {
+      missingAttachments++
+    }
+  }
+  return { mediaFiles: linked.size, missingAttachments }
 }
 
 export class LocalImportError extends Error {}
@@ -367,6 +385,7 @@ export async function commitDeviceImport(
       title: summary.title,
       messages: 0,
       mediaFiles: 0,
+      missingAttachments: 0,
       participants: parsed.participants.length,
       isGroup: parsed.isGroup,
       added: 0,
@@ -375,6 +394,16 @@ export async function commitDeviceImport(
     }
   }
 
+  const wanted = new Set<string>()
+  const available = new Set<string>()
+  const onExistingAttachment = (name: string) => { available.add(name) }
+  for (const m of filtered) {
+    if (m.mediaName && (includeAudio || !isAudioName(m.mediaName))) {
+      wanted.add(m.mediaName.toLowerCase())
+    }
+  }
+
+  await client.assertImportWritable()
   const isZip = /\.zip$/i.test(file.name)
 
   if (!isZip) {
@@ -384,6 +413,7 @@ export async function commitDeviceImport(
       sourceFile: file.name,
       isGroup: parsed.isGroup,
       messages: filtered,
+      onExistingAttachment,
       ...(mergeIntoChatId ? { chatId: mergeIntoChatId, merge: true } : {}),
     })
     report({ phase: 'done', processed: 0, total: 0 })
@@ -392,6 +422,7 @@ export async function commitDeviceImport(
       title: summary.title,
       messages: filtered.length,
       mediaFiles: 0,
+      missingAttachments: wanted.size - available.size,
       participants: parsed.participants.length,
       isGroup: parsed.isGroup,
       added,
@@ -424,40 +455,26 @@ export async function commitDeviceImport(
     )
   }
 
-  // Create the chat row first so media blobs have an owner to key off.
-  // B1: when merging, media blobs attach to the EXISTING chat instead —
-  // no new row is created and a failure must never delete it.
-  const createdChat = mergeIntoChatId
-    ? null
-    : await client.createChat({
-        title: summary.title,
-        isGroup: parsed.isGroup,
-        sourceFile: file.name,
-      })
-  const chatId = mergeIntoChatId ?? createdChat!.id
+  await client.assertImportWritable()
+  // Reserve a key for staging without exposing a half-created archive.
+  const chatId = mergeIntoChatId ?? crypto.randomUUID()
 
+  const mediaMap = new Map<string, string>()
   try {
     // ---- media extraction (browser blobs → IndexedDB) --------------------
-    const wanted = new Set<string>()
-    for (const m of filtered) {
-      if (m.mediaName) wanted.add(m.mediaName.toLowerCase())
-    }
-
-    const mediaMap = new Map<string, string>()
     const candidates = fileEntries.filter(
       (f) => f.name !== txtName && !/\.txt$/i.test(f.name)
     )
     const chosen = candidates
-      .slice(0, MAX_MEDIA_FILES)
       .filter((f) => wanted.has((f.name.split('/').pop() ?? f.name).toLowerCase()))
+      .slice(0, MAX_MEDIA_FILES)
     report({ phase: 'media', processed: 0, total: chosen.length })
 
     let totalExtracted = 0
-    let mediaFileCount = 0
     for (let i = 0; i < chosen.length; i++) {
       const f = chosen[i]
       const base = f.name.split('/').pop() ?? f.name
-      if (!includeAudio && isAudioName(base)) continue
+      if ((!includeAudio && isAudioName(base)) || mediaMap.has(base.toLowerCase())) continue
       const declared = entrySize(f.entry)
       if (declared >= 0 && declared > MAX_ENTRY_BYTES) continue
       if (
@@ -473,7 +490,6 @@ export async function commitDeviceImport(
         if (totalExtracted > MAX_TOTAL_EXTRACT_BYTES) break
         const stored = await client.putMedia(chatId, base, blob)
         mediaMap.set(base.toLowerCase(), stored)
-        mediaFileCount++
       } catch {
         // Skip unreadable entries (same as the server import)
       }
@@ -490,8 +506,8 @@ export async function commitDeviceImport(
             : m
         )
     const { added, duplicatesSkipped } = await client.importParsed({
-      chatId,
-      merge: Boolean(mergeIntoChatId),
+      ...(mergeIntoChatId ? { chatId, merge: true } : { newChatId: chatId }),
+      onExistingAttachment,
       title: summary.title,
       sourceFile: file.name,
       isGroup: parsed.isGroup,
@@ -499,12 +515,13 @@ export async function commitDeviceImport(
       mediaMap,
     })
 
+    const linked = await client.pruneUnreferencedImportMedia(chatId, [...mediaMap.values()])
     report({ phase: 'done', processed: 0, total: 0 })
     return {
       chatId,
       title: summary.title,
       messages: filtered.length,
-      mediaFiles: mediaFileCount,
+      ...summarizeImportAttachments(wanted, available, mediaMap, linked),
       participants: parsed.participants.length,
       isGroup: parsed.isGroup,
       added,
@@ -512,11 +529,9 @@ export async function commitDeviceImport(
       merged: Boolean(mergeIntoChatId),
     }
   } catch (err) {
-    // Clean up a half-imported chat (mirror of the server's rollback).
-    // B1: never delete an existing chat we were only merging INTO.
-    if (!mergeIntoChatId) {
-      await client.deleteChat(chatId).catch(() => undefined)
-    }
+    // Do not delete a whole archive: a post-commit flush can fail even
+    // though its rows and attachments are present in the current session.
+    await client.pruneUnreferencedImportMedia(chatId, [...mediaMap.values()]).catch(() => undefined)
     throw err
   }
 }

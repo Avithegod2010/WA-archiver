@@ -7,6 +7,41 @@ every release.
 
 ---
 
+## Required before the next stable Android release
+
+- [ ] Independently verify the existing distribution APK certificate fingerprint
+  with `apksigner verify --print-certs` against a known-good prior stable APK.
+  Verify the upload certificate separately against the registered upload
+  certificate or a trusted previous AAB. The app's distribution signer and
+  Google Play's app-signing key are not interchangeable with its upload key.
+- [ ] Set **Actions repository variables** `EXPECTED_APK_CERT_SHA256` and
+  `EXPECTED_AAB_CERT_SHA256` to those public SHA-256 certificate fingerprints.
+  These are pins, not passwords or private keys; keep the existing signing
+  secrets unchanged. Both pins are required even when the same trusted
+  certificate serves both purposes.
+- [ ] Rehearse the signed build with `signed_release=true` from the candidate
+  branch. Check all four APKs, AAB, checksums, SBOM, signer report, and redacted
+  pre-publication artifact scan. A rehearsal creates no public release.
+- [ ] Test the candidate on a spare device or isolated profile with the
+  [synthetic Android checklist](manual-release-checklist.md#3-real-device-sanity-test).
+  The generated build alone is not an installed-device test.
+- [ ] Preview the Pages output before merging. A push or merge to `main`
+  still deploys the public web app **and** replaces the rolling debug
+  prerelease. That rollout is distinct from a stable Android tag.
+- [ ] Only after approval, publish a new version and tag. The workflow uploads
+  stable files to a draft, verifies the uploaded bytes, then publishes.
+  Identical public assets on a rerun are left untouched; different or missing
+  assets are not replaced or added. Publish a new version for corrected bytes.
+
+## Roadmap state
+
+Message editing/unsend, supported record classification and round-trip checks,
+and opt-in cloud persistence already exist. A message backup or encrypted sync
+can preserve metadata without preserving its attachment bytes. Keep integrity,
+interrupted restore, attachment recovery, and real-device validation on the
+roadmap until separately verified. Do not count the older server reply-backup
+fix as validation of the Android/browser TXT download.
+
 ## v1.14.0 release checks (versionCode 18, prepared 2026-12-03)
 
 - [ ] Version metadata consistent (1.14.0 / 18) across package.json,
@@ -242,6 +277,6 @@ fdroiddata recipe.
 | Action | Result |
 |---|---|
 | push to `main` | Pages site rebuilt (landing + app) · rolling `latest` debug APK · security gate |
-| tag `v*` pushed | signed release APK on a versioned GitHub Release |
-| PR to `beta`/`main`/`stable` | `pr-check.yml` (lint + tsc) |
+| tag `v*` pushed | pinned APK/AAB signer checks, an artifact scan, then a versioned GitHub Release |
+| PR to `beta`/`main`/`stable` | `pr-check.yml` (lint, tsc, all regression suites and static build) |
 | any push | `security.yml` secret/dep scan |

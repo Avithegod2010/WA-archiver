@@ -42,6 +42,7 @@ import {
   type LocalImportProgress,
 } from '@/lib/data'
 import type { ChatSummary } from './types'
+import { LocalArchiveWipeDialog } from './LocalArchiveWipeDialog'
 
 /** B → KB → MB → GB, one decimal, trailing ".0" trimmed ("48.2 MB"). */
 function humanSize(bytes: number): string {
@@ -162,7 +163,6 @@ export function DeviceStorageSection({ visible }: { visible: boolean }) {
     if (confirmTimer.current) clearTimeout(confirmTimer.current)
     confirmTimer.current = setTimeout(() => {
       setConfirmDeleteId(null)
-      setConfirmWipe(false)
     }, 3500)
   }, [])
 
@@ -230,17 +230,6 @@ export function DeviceStorageSection({ visible }: { visible: boolean }) {
     },
     [reload]
   )
-
-  const wipe = useCallback(async () => {
-    setConfirmWipe(false)
-    try {
-      await getLocalClient().wipe()
-      toast.success('Device database cleared')
-      await reload()
-    } catch {
-      toast.error('Could not clear the device database')
-    }
-  }, [reload])
 
   const pct =
     progress && progress.total > 0
@@ -521,37 +510,22 @@ export function DeviceStorageSection({ visible }: { visible: boolean }) {
             </div>
           )}
 
-          {/* ---- Danger zone ---- */}
-          {status.chats > 0 && (
-            <div className="flex items-center justify-between gap-2 border-t border-(--wa-line) pt-2.5">
-              <p className="text-[11.5px] leading-snug text-(--wa-text-2)">
-                Device chats are managed here for now — an upcoming version
-                will let the main chat list switch to this offline database.
-              </p>
-              {confirmWipe ? (
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  className="h-8 shrink-0 rounded-full px-3"
-                  onClick={() => void wipe()}
-                >
-                  Delete everything
-                </Button>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-8 shrink-0 rounded-full px-3 text-rose-600 hover:bg-rose-500/10 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300"
-                  onClick={() => {
-                    setConfirmWipe(true)
-                    armConfirm()
-                  }}
-                >
-                  Clear device data
-                </Button>
-              )}
-            </div>
-          )}
+          {/* Include the entry point even if only recovery copies remain. */}
+          <div className="flex items-center justify-between gap-2 border-t border-(--wa-line) pt-2.5">
+            <p className="text-[11.5px] leading-snug text-(--wa-text-2)">
+              Server data and cloud backups are managed separately.
+            </p>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={importing}
+              className="h-8 shrink-0 rounded-full px-3 text-rose-600 hover:bg-rose-500/10 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300"
+              onClick={() => setConfirmWipe(true)}
+            >
+              Clear device data
+            </Button>
+            <LocalArchiveWipeDialog open={confirmWipe} onOpenChange={setConfirmWipe} onSuccess={reload} />
+          </div>
         </>
       )}
     </section>

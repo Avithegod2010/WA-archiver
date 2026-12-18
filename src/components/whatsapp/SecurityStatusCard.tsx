@@ -8,17 +8,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { Fingerprint, HardDriveDownload, LockKeyhole, ShieldCheck } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
-import { useData } from './data-provider'
+import { LocalArchiveWipeDialog } from './LocalArchiveWipeDialog'
 import { APP_VERSION } from '@/lib/version'
 import { loadVaultState } from '@/lib/vaults/store'
 import { asrModelReady, clearTranscriptCache } from '@/lib/whisper-asr'
@@ -35,7 +25,6 @@ export function SecurityStatusCard({
   onOpenVaults: () => void
   onOpenRedaction: () => void
 }) {
-  const { data } = useData()
   const [tick, setTick] = useState(0)
   const [confirmWipe, setConfirmWipe] = useState(false)
 
@@ -128,29 +117,7 @@ export function SecurityStatusCard({
         </Button>
       </div>
 
-      <AlertDialog open={confirmWipe} onOpenChange={setConfirmWipe}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete all local data?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This removes chats, media and preferences from this device. It
-              cannot be undone and is not a forensically secure erase. Take a
-              verified backup first.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                void data.wipe()
-                setConfirmWipe(false)
-              }}
-            >
-              Delete everything
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <LocalArchiveWipeDialog open={confirmWipe} onOpenChange={setConfirmWipe} />
       <p className="text-[11px] leading-snug text-(--wa-text-2)">
         Deleting data from flash storage or a browser profile is not guaranteed
         to be forensically secure. Encrypted backups and transfer files do not

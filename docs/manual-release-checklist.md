@@ -1,7 +1,7 @@
 # Manual release checklist — your side of the desk
 
-Things only **you** (the account owner) can do. Everything code-side is
-already automated by GitHub Actions (`.github/workflows/android-apk.yml`).
+Owner steps before publishing. Start with the [release safeguards and signing
+configuration](launch-checklist.md#required-before-the-next-stable-android-release).
 
 ---
 
@@ -26,9 +26,8 @@ The bundle is attached to every GitHub Release since **v1.7.0** as
    - Content rating questionnaire → Everyone
    - Target audience: 13+ · Ads: **No ads**
 6. **Production → Create release**: upload
-   the v1.10.0 release AAB (versionCode 15), release notes =
-   the v1.10.0 section of `CHANGELOG.md` (the CI also appends the
-   v1.9.2…v1.10.0 compare link automatically).
+   the approved candidate AAB. Confirm its version code and upload signer,
+   and use the matching section from `CHANGELOG.md`.
 7. Submit for review. First review typically 1–7 days.
 
 > Tips: Data-safety "No data collected" matches PRIVACY.md exactly — reviewers
@@ -45,21 +44,28 @@ v1.8.1). Short version:
    → **App request** template → title `App request: WA Archiver`
 3. Paste the draft → submit. Izzy then auto-indexes every future tag.
 
-## 3. Real-device sanity test (≈ 15 min)
+## 3. Real-device sanity test
 
-Per release, before uploading to Play:
+Use a spare device or isolated profile and a synthetic multilingual chat with
+replies, edits, repeated messages, and at least one attachment with a known
+hash. Never clear, uninstall, or overwrite a working archive during testing.
 
-- [ ] Install the arm64 APK from the latest release (or the .aab via bundletool)
-- [ ] Import a real WhatsApp export zip (with media)
-- [ ] Search, star, edit + unsend a message, export .txt round-trip (re-import it)
-- [ ] Settings → Cloud sync: test connection + push + pull & restore (WebDAV;
-      also smoke-test Google Drive / S3 if you use them, snapshot restore too)
-- [ ] Chat tools → "Message changes" shows your edits/unsends · export menu →
-      "Verify round-trip" reports ≥ 90% fidelity
-- [ ] Settings → Encrypted sync file: export + restore
-- [ ] App lock on/off, dark mode, per-chat wallpaper/theme
-- [ ] Voice note transcription (first run downloads the whisper model)
-- [ ] Airplane mode: everything except model download + auto-update check works offline
+- [ ] Upgrade an installed copy of the prior stable release with a signed
+  candidate. Verify the original test archive and linked attachment reopen
+  after force-stop/relaunch, with the same message counts and media hash.
+- [ ] Verify message backup and restore, including what attachment bytes are
+  not included. On a second clean test install, import the fixture and verify
+  rolling recovery restores the expected data; compare actual available media.
+- [ ] Confirm an interrupted restore can retry without omissions or duplicates,
+  and cancel an import without losing an existing destination.
+- [ ] Download and verify the actual TXT bytes; include replies, reactions, and
+  edits. Compare structured backup separately from what TXT can represent.
+- [ ] Turn Auto-push off, reload, and repeat local import/export. Check for no
+  outbound transfer with a controlled test configuration, not a real cloud archive.
+- [ ] Open or share an intentionally exported file. Confirm unrelated private
+  cache and external-storage files are not exposed by the app's FileProvider.
+- [ ] Record device/Android version, candidate commit, fixture, and pass/fail
+  independently from CI. Inspect Pages preview and test normal keyboard use.
 
 ## 4. After every release (automated — verify once)
 

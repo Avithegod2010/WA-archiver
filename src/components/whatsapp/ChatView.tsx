@@ -107,10 +107,10 @@ import { useT } from '@/lib/i18n'
 import {
   buildWhatsAppText,
   safeFileTitle,
-  type ExportMessage,
+  transcriptToExportMessage,
 } from '@/lib/export-text'
 import { verifyRoundTrip, type RoundTripReport } from '@/lib/export-verify'
-import { isNetworkFeatureAllowed } from '@/lib/privacy-settings'
+import { isNetworkFeatureAllowed, subscribePrivacy } from '@/lib/privacy-settings'
 import { recordMsgChange } from '@/lib/msg-changes'
 import { ChangesPanelDialog } from './ChangesPanelDialog'
 import { downloadBlob } from '@/lib/wordcloud-png'
@@ -982,6 +982,12 @@ export function ChatView({
     return () => window.removeEventListener(CHAT_THEME_EVENT, onThemeChanged)
   }, [chatId])
 
+  const linkPreviewsAllowed = useSyncExternalStore(
+    subscribePrivacy,
+    () => isNetworkFeatureAllowed('linkPreviews'),
+    () => false
+  )
+
   /* ---- 10-i: link preview orchestration ----
      After messages load/refresh: scan text messages in document order for
      their first http(s) URL, cap 24 per chat, fetch /api/link-preview with
@@ -992,7 +998,7 @@ export function ChatView({
     if (!chatId) return
     // Privacy Center: link previews off (or strict offline) means no request
     // is attempted and no preview card is rendered.
-    if (!isNetworkFeatureAllowed('linkPreviews')) return
+    if (!linkPreviewsAllowed) return
     const candidates: { id: string; url: string }[] = []
     for (const m of messages) {
       if (candidates.length >= LINK_PREVIEW_CAP) break
@@ -1006,7 +1012,7 @@ export function ChatView({
     let alive = true
     let next = 0
     const worker = async () => {
-      while (alive && next < candidates.length) {
+      while (alive && isNetworkFeatureAllowed('linkPreviews') && next < candidates.length) {
         const c = candidates[next++]
         let preview = linkPreviewCache.get(c.url)
         if (preview === undefined) {
@@ -1037,7 +1043,7 @@ export function ChatView({
     return () => {
       alive = false
     }
-  }, [messages, chatId])
+  }, [messages, chatId, linkPreviewsAllowed])
 
   /** Pencil toggle: flip between the editing default and read-only viewing. */
   function toggleReadOnly() {
@@ -1392,7 +1398,7 @@ export function ChatView({
   // Escape: exit selection -> cancel reply -> clear filters -> close search -> back
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key !== 'Escape') return
+      if (e.defaultPrevented || e.key !== 'Escape') return
       // Never intercept Escape while a dialog/alert/context menu is open
       // (Radix handles those Escapes itself)
       if (document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]')) return
@@ -1436,19 +1442,7 @@ export function ChatView({
             toast.error('No messages to export')
             return
           }
-          const text = buildWhatsAppText(
-            rows.map(
-              (r): ExportMessage => ({
-                ts: new Date(r.ts),
-                sender: r.sender,
-                body: r.body,
-                type: r.type,
-                mediaName: r.mediaName,
-                edited: r.edited,
-                scheduledFor: r.scheduledFor ? new Date(r.scheduledFor) : null,
-              })
-            )
-          )
+          const text = buildWhatsAppText(rows.map(transcriptToExportMessage))
           downloadBlob(
             new Blob([text], { type: 'text/plain;charset=utf-8' }),
             `WhatsApp Chat - ${safeFileTitle(detail.chat.title)}.txt`
@@ -1474,23 +1468,23 @@ export function ChatView({
     if (!detail || verifyBusy) return
     setVerifyBusy(true)
     try {
-      const rows = await data.getChatTranscript(detail.chat.id)
-      const msgs: ExportMessage[] = rows.map((r) => ({
-        ts: new Date(r.ts),
-        sender: r.sender,
-        body: r.body,
-        type: r.type,
-        mediaName: r.mediaName,
-        edited: r.edited,
-        scheduledFor: r.scheduledFor ? new Date(r.scheduledFor) : null,
-        reactions: r.reactions ?? null,
-        replyTo: r.replyTo ?? null,
-      }))
-      if (msgs.length === 0) {
+      let report: RoundTripReport
+      if (mode === 'device') {
+        const messages = (await data.getChatTranscript(detail.chat.id)).map(transcriptToExportMessage)
+        report = verifyRoundTrip(messages, buildWhatsAppText(messages))
+      } else {
+        // The server verifies the same text and source snapshot as its TXT route.
+        const response = await fetch('/api/chats/' + encodeURIComponent(detail.chat.id) + '/export?verify=1', {
+          cache: 'no-store',
+        })
+        if (!response.ok) throw new Error('Verification failed')
+        report = await response.json()
+      }
+      if (report.total === 0) {
         toast.error('No messages to verify')
         return
       }
-      setVerifyReport(verifyRoundTrip(msgs))
+      setVerifyReport(report)
       setVerifyOpen(true)
     } catch {
       toast.error('Could not verify the export')
@@ -2047,7 +2041,11 @@ export function ChatView({
             ? {
                 ...d,
                 messages: d.messages.map((m) =>
-                  m.id === target.id ? { ...m, ...updated, id: m.id } : m
+                  m.id === target.id
+                    ? { ...m, ...updated, id: m.id }
+                    : m.replyTo?.id === target.id
+                      ? { ...m, replyTo: { ...m.replyTo, type: 'deleted', body: updated.body } }
+                      : m
                 ),
               }
             : d
@@ -3858,7 +3856,7 @@ export function ChatView({
                 selected={selecting && selectedIds.has(item.msg.id)}
                 anySelected={selectedCount > 0}
                 onToggleSelect={readOnly ? undefined : handleToggleSelect}
-                linkPreview={linkPreviews.get(item.msg.id)}
+                linkPreview={linkPreviewsAllowed ? linkPreviews.get(item.msg.id) : undefined}
               />
             </div>
           )
@@ -4328,9 +4326,12 @@ export function ChatView({
               Export round-trip report
             </DialogTitle>
             <DialogDescription>
-              The .txt export was rebuilt and re-parsed through the standard
-              WhatsApp parser — here is how faithfully every message type
-              survives the export → import cycle.
+              The same text used for the TXT download was re-parsed. This
+              checks message types, reactions and reply quotes, not a full
+              backup. TXT does not include media files, preserve exact
+              timestamps, restore scheduled sends, or preserve edit history.
+              Use a messages backup for structured data and keep original
+              WhatsApp exports for attachments.
             </DialogDescription>
           </DialogHeader>
           {verifyReport && (
@@ -4341,7 +4342,7 @@ export function ChatView({
                 </span>
                 <span className="text-[12px] leading-snug text-(--wa-text-2)">
                   type fidelity · {verifyReport.typeMatched}/
-                  {verifyReport.total} messages re-parsed as the same type (
+                  {verifyReport.total} messages re-parsed as the expected type (
                   {verifyReport.reparsed} rows recovered)
                 </span>
               </div>
@@ -4387,7 +4388,7 @@ export function ChatView({
                   {verifyReport.repliesTotal > 0 && (
                     <div className="rounded-md bg-black/[0.03] p-2 dark:bg-white/[0.05]">
                       <p className="font-semibold text-(--wa-text)">
-                        Reply threads{' '}
+                        Reply quotes{' '}
                         <span
                           className={
                             verifyReport.repliesMatched ===
@@ -4423,9 +4424,9 @@ export function ChatView({
                 </div>
               )}
               <p className="text-[10.5px] leading-snug text-(--wa-text-2)">
-                The same transcript builder that produced your .txt download
-                was re-parsed, so this is exactly what a re-import of the file
-                would restore.
+                Counts compare parsed rows by order. Missing or extra rows can
+                shift later comparisons; this is not a message-by-message
+                guarantee or proof that reply links were restored.
               </p>
             </div>
           )}

@@ -12,6 +12,7 @@
 import {
   linkReactionsAndReplies,
   REACTION_BODY_RE,
+  REPLY_PREFIX_RE,
   type ReplyQuote,
   type RoundtripReaction,
 } from './whatsapp-roundtrip'
@@ -426,6 +427,20 @@ export function parseWhatsAppText(
       mediaName: cls.mediaName,
       pollOptions: cls.pollOptions ?? null,
     })
+  }
+
+  // Quotes can occupy the first line and leave the real body on a
+  // continuation line. Classify that complete body, not the quote prefix.
+  for (const msg of messages) {
+    if (!msg.sender || msg.reaction) continue
+    const quote = msg.body.match(REPLY_PREFIX_RE)
+    if (!quote) continue
+    const cls = classifySenderMessage(msg.body.slice(quote[0].length))
+    msg.replyQuote = { sender: quote[1].trim(), body: quote[2].trim() }
+    msg.body = cls.body
+    msg.type = cls.type
+    msg.mediaName = cls.mediaName
+    msg.pollOptions = cls.pollOptions ?? null
   }
 
   // Fold reactions into their targets + resolve `[Replied to …]` prefixes

@@ -56,9 +56,17 @@ export const REACTION_BODY_RE =
 const LOOKBACK = 400
 
 /** First-line snippet used when ENCODING (export side). */
+export function truncateUtf16(text: string, max: number): string {
+  if (max <= 0) return ''
+  // Keep the parser's UTF-16 field caps without splitting a surrogate pair.
+  if (text.length <= max) return text
+  const tail = text.charCodeAt(max - 1)
+  return text.slice(0, tail >= 0xd800 && tail <= 0xdbff ? max - 1 : max)
+}
+
 export function quoteSnippet(body: string, max = 200): string {
   const first = (body || '').replace(/\s*\n\s*/g, ' ').trim()
-  return first.length > max ? `${first.slice(0, max - 1)}…` : first
+  return first.length > max ? `${truncateUtf16(first, max - 1)}…` : first
 }
 
 interface ReactionRow {

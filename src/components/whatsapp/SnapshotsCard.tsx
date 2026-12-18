@@ -11,7 +11,7 @@
  * always undoable while the window holds it.
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Camera,
   Check,
@@ -31,6 +31,7 @@ import {
   listSnapshots,
   MAX_SNAPSHOTS,
   restoreSnapshot,
+  subscribeSnapshotChanges,
   takeSnapshot,
   type SnapshotMeta,
 } from './rolling-backups'
@@ -56,18 +57,28 @@ export function SnapshotsCard() {
   const [busy, setBusy] = useState(false)
   const [confirmId, setConfirmId] = useState<string | null>(null)
 
+  const refreshSequence = useRef(0)
   const refresh = useCallback(async () => {
+    const sequence = ++refreshSequence.current
     try {
       const list = await listSnapshots()
-      setRows(list)
+      if (sequence === refreshSequence.current) setRows(list)
     } catch {
-      setRows([])
+      if (sequence === refreshSequence.current) setRows([])
     }
   }, [])
 
   // Refresh whenever Settings opens (the card mounts with the dialog).
   useEffect(() => {
+    const unsubscribe = subscribeSnapshotChanges(() => {
+      setConfirmId(null)
+      void refresh()
+    })
     void refresh()
+    return () => {
+      unsubscribe()
+      refreshSequence.current++
+    }
   }, [refresh])
 
   const snapshotNow = async () => {
@@ -150,7 +161,8 @@ export function SnapshotsCard() {
       </div>
       <p className="text-[11.5px] leading-snug text-(--wa-text-2)">
         Rolling restore points — one is taken automatically after every
-        import. The newest {MAX_SNAPSHOTS} are kept on this device only.
+        import. The newest {MAX_SNAPSHOTS} are kept on this device only. They
+        preserve chat data, not separate attachment files.
       </p>
 
       {rows && rows.length > 0 && (

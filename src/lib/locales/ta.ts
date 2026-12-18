@@ -308,6 +308,15 @@ export const strings = {
   'shell.toast.starFailed': 'நட்சத்திரத்தைப் புதுப்பிக்க முடியவில்லை',
 
   /* App shell — import toasts */
+  'importDestination.title': 'WhatsApp ஏற்றுமதியை இறக்குமதி செய்',
+  'importDestination.description': 'ஊடகத்துடன் கூடிய WhatsApp ZIP அல்லது சாதாரண TXT உரையாடலைத் தேர்ந்தெடுக்கவும்.',
+  'importDestination.device': 'கோப்பு இந்தச் சாதனத்திலேயே இருக்கும்',
+  'importDestination.server': 'கோப்பு உங்கள் சொந்தச் சேவையகத்தில் பதிவேற்றப்படும்',
+  'importDestination.resolving': 'இறக்குமதி இலக்கு சரிபார்க்கப்படுகிறது…',
+  'importDestination.guide': 'Android அல்லது iPhone இல் உரையாடலை ஏற்றுமதி செய்வது எப்படி',
+  'importDestination.confirm': 'இந்தக் கோப்புகளைப் பதிவேற்றவா?',
+  'importDestination.upload': 'சேவையகத்தில் பதிவேற்று',
+  'importDestination.files': 'தேர்ந்தெடுக்கப்பட்ட கோப்புகள்: {count}',
   'shell.import.progressOf': '{total} இல் {index} இறக்குமதி செய்யப்படுகிறது...',
   'shell.import.progressFile': '{name} இறக்குமதி செய்யப்படுகிறது...',
   'shell.import.doneMessages': '{count} செய்திகள் இறக்குமதி செய்யப்பட்டன',

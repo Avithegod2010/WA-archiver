@@ -59,7 +59,7 @@ function txDone(db: IDBDatabase, tx: IDBTransaction): Promise<void> {
       db.close()
       resolve()
     }
-    tx.onerror = () => {
+    tx.onabort = tx.onerror = () => {
       db.close()
       reject(tx.error ?? new Error('Snapshot store write failed'))
     }
@@ -68,6 +68,35 @@ function txDone(db: IDBDatabase, tx: IDBTransaction): Promise<void> {
 
 function available(): boolean {
   return typeof indexedDB !== 'undefined'
+}
+
+// Read, restore and wipe cannot race one another within this app instance.
+let snapshotQueue: Promise<unknown> = Promise.resolve()
+function withSnapshotLock<T>(operation: () => Promise<T>): Promise<T> {
+  const next = snapshotQueue.then(operation)
+  snapshotQueue = next.catch(() => undefined)
+  return next
+}
+
+const snapshotEvents = new EventTarget()
+
+/** Subscribe to committed changes to the rolling snapshot list. */
+export function subscribeSnapshotChanges(listener: () => void): () => void {
+  snapshotEvents.addEventListener('change', listener)
+  return () => snapshotEvents.removeEventListener('change', listener)
+}
+
+export function wipeLocalArchive(includeRecoveryCopies: boolean, wipeDevice: () => Promise<void>): Promise<void> {
+  return withSnapshotLock(async () => {
+    await wipeDevice()
+    if (includeRecoveryCopies && available()) {
+      const db = await openDb()
+      const tx = db.transaction(STORE, 'readwrite')
+      tx.objectStore(STORE).clear()
+      await txDone(db, tx)
+      snapshotEvents.dispatchEvent(new Event('change'))
+    }
+  })
 }
 
 /** Live counts (chats/messages) read straight from the local engine. */
@@ -115,9 +144,11 @@ export async function listSnapshots(): Promise<SnapshotMeta[]> {
  * `reason: 'import'` (auto) is throttled: skipped when the newest
  * snapshot is younger than AUTO_THROTTLE_MS (returns null).
  */
-export async function takeSnapshot(
-  reason: SnapshotReason
-): Promise<SnapshotMeta | null> {
+export function takeSnapshot(reason: SnapshotReason): Promise<SnapshotMeta | null> {
+  return withSnapshotLock(() => takeSnapshotUnlocked(reason))
+}
+
+async function takeSnapshotUnlocked(reason: SnapshotReason): Promise<SnapshotMeta | null> {
   if (!available()) return null
   const e = getEngine()
   if (!e.isReady()) return null
@@ -131,6 +162,7 @@ export async function takeSnapshot(
 
   const bytes = await e.exportDb()
   const { chats, messages } = await liveCounts()
+  if (reason === 'import' && chats === 0) return null
   const snap: Snapshot = {
     id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     at: Date.now(),
@@ -184,9 +216,11 @@ export async function getSnapshot(id: string): Promise<Snapshot | null> {
  * restore itself is undoable), then swaps the database image.
  * Returns the restored snapshot's counts.
  */
-export async function restoreSnapshot(
-  id: string
-): Promise<{ chats: number; messages: number }> {
+export function restoreSnapshot(id: string): Promise<{ chats: number; messages: number }> {
+  return withSnapshotLock(() => restoreSnapshotUnlocked(id))
+}
+
+async function restoreSnapshotUnlocked(id: string): Promise<{ chats: number; messages: number }> {
   const snap = await getSnapshot(id)
   if (!snap) throw new Error('Snapshot not found')
   // Safety net: the pre-restore state is itself snapshotted.
@@ -209,9 +243,9 @@ export async function restoreSnapshot(
       ) as ArrayBuffer,
     })
     await txDone(db, tx)
-    await trimSnapshots()
   }
   await e.restoreFromBytes(new Uint8Array(snap.bytes))
+  await trimSnapshots()
   return { chats: snap.chats, messages: snap.messages }
 }
 

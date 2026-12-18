@@ -1,8 +1,7 @@
 /**
  * Round-trip self-test ("Verify my export").
  *
- * Re-parses the chat's own WhatsApp-format export (built by buildWhatsAppText
- * with the SAME transcript the .txt download uses) through the standard
+ * Re-parses the exact text produced by the WhatsApp-format export serializer through the standard
  * WhatsApp parser, then reports type-fidelity: which share of the messages
  * come back as the same message type (location → location, contact →
  * contact, deleted → deleted, poll → poll, media → the media family …).
@@ -11,11 +10,12 @@
  *   • call     → the "<Missed call>" placeholder does not re-match the
  *                parser's stricter "missed *voice/video* call" rule
  *   • document → the placeholder text re-parses as plain text
- * Everything else is expected to survive the export → import cycle.
+ * This is not a lossless backup check: attachments, scheduling and edit
+ * metadata are not restored, and a reply quote is not a stable thread ID.
  */
 
 import { parseWhatsAppText, type MessageType } from './whatsapp-parser'
-import { buildWhatsAppText, type ExportMessage } from './export-text'
+import { exportReplyQuote, type ExportMessage } from './export-text'
 
 /** Re-parsed types that count as a preserved message type. */
 const MEDIA_FAMILY: MessageType[] = [
@@ -50,11 +50,11 @@ function expectedTypes(src: string): string[] {
       return ['text']
     // Known lossy: placeholder text falls back to plain text.
     case 'call':
-      return ['call', 'text']
+      return ['call']
     case 'document':
-      return ['document', 'text']
+      return ['document']
     default:
-      return [src, 'text', 'media']
+      return [src]
   }
 }
 
@@ -84,8 +84,7 @@ export interface RoundTripReport {
   repliesMatched: number
 }
 
-export function verifyRoundTrip(messages: ExportMessage[]): RoundTripReport {
-  const text = buildWhatsAppText(messages)
+export function verifyRoundTrip(messages: ExportMessage[], text: string): RoundTripReport {
   const parsed = parseWhatsAppText(text).messages
 
   const byTypeMap = new Map<string, { count: number; matched: number }>()
@@ -123,32 +122,30 @@ export function verifyRoundTrip(messages: ExportMessage[]): RoundTripReport {
     }
     byTypeMap.set(key, bucket)
 
+    reactionsTotal += reactionCount(src)
+    if (src.replyTo?.sender) repliesTotal++
+    // A type can be lossy even when its quote and reactions survive.
     if (i < n) {
       const srcReactions = src.reactions ?? null
       if (srcReactions && reactionCount(src) > 0) {
-        reactionsTotal += reactionCount(src)
         const back = parsed[i].reactions ?? null
         if (back) {
           for (const [emoji, senders] of Object.entries(srcReactions)) {
-            const got = back[emoji] ?? []
+            const got = [...(back[emoji || '👍'] ?? [])]
             for (const by of senders) {
-              if (got.includes(by)) reactionsMatched++
+              const idx = got.indexOf(by)
+              if (idx >= 0) {
+                reactionsMatched++
+                got.splice(idx, 1)
+              }
             }
           }
         }
       }
       if (src.replyTo?.sender) {
-        repliesTotal++
         const q = parsed[i].replyQuote ?? null
-        if (
-          q &&
-          q.sender === src.replyTo.sender &&
-          (src.replyTo.body || '')
-            .replace(/\s*\n\s*/g, ' ')
-            .trim()
-            .toLowerCase()
-            .startsWith(q.body.toLowerCase().slice(0, 40))
-        ) {
+        const expected = exportReplyQuote(src.replyTo)
+        if (q && q.sender === expected.sender && q.body === expected.body.trim()) {
           repliesMatched++
         }
       }

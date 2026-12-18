@@ -5,9 +5,8 @@ import {
   useEffect,
   useRef,
   useState,
-  useSyncExternalStore,
 } from 'react'
-import { createPortal } from 'react-dom'
+import * as Dialog from '@radix-ui/react-dialog'
 import {
   ChevronLeft,
   ChevronRight,
@@ -73,13 +72,9 @@ export function Lightbox({
     setPrevSrc(src)
     setView({ zoom: 1, x: 0, y: 0 })
   }
-  const mounted = useSyncExternalStore(
-    () => () => {},
-    () => true,
-    () => false
-  )
-
-  const stageRef = useRef<HTMLDivElement>(null)
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const openerRef = useRef<HTMLElement | null>(null)
   const imgRef = useRef<HTMLImageElement>(null)
   const panStart = useRef<{ px: number; py: number; ox: number; oy: number } | null>(null)
   // Touch swipe -> prev/next on mobile
@@ -140,18 +135,19 @@ export function Lightbox({
     [applyZoom, view.zoom]
   )
 
-  // Wheel zoom on the whole overlay (no ctrl needed) — non-passive so the
-  // page behind never scrolls while the viewer is open.
-  useEffect(() => {
-    if (kind !== 'image') return
-    const el = stageRef.current
-    if (!el) return
+  // Bind to the actual portalled stage; it can mount later than this component.
+  const setStage = useCallback((el: HTMLDivElement | null) => {
+    stageRef.current = el
+    if (!el || kind !== 'image') return
     function onWheel(e: WheelEvent) {
       e.preventDefault()
       zoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15)
     }
     el.addEventListener('wheel', onWheel, { passive: false })
-    return () => el.removeEventListener('wheel', onWheel)
+    return () => {
+      el.removeEventListener('wheel', onWheel)
+      stageRef.current = null
+    }
   }, [kind, zoomBy])
 
   // Touch swipe -> prev/next on mobile (only at 1x; pan takes over when zoomed)
@@ -204,37 +200,35 @@ export function Lightbox({
     }
   }
 
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        onClose()
-      } else if (e.key === 'ArrowLeft' && onPrev) {
-        e.preventDefault()
-        onPrev()
-      } else if (e.key === 'ArrowRight' && onNext) {
-        e.preventDefault()
-        onNext()
-      } else if (kind === 'image' && (e.key === '+' || e.key === '=')) {
-        e.preventDefault()
-        zoomBy(1.25)
-      } else if (kind === 'image' && e.key === '-') {
-        e.preventDefault()
-        zoomBy(1 / 1.25)
-      } else if (kind === 'image' && e.key === '0') {
-        e.preventDefault()
-        applyZoom(1)
-      }
+  function onKey(e: React.KeyboardEvent) {
+    // Keep activation keys inside the portal; leave native control defaults intact.
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.stopPropagation()
+      return
     }
-    window.addEventListener('keydown', onKey, true)
-    document.body.style.overflow = 'hidden'
-    return () => {
-      window.removeEventListener('keydown', onKey, true)
-      document.body.style.overflow = ''
+    if (e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return
+    // Don't hijack the native player controls.
+    if (e.target instanceof HTMLMediaElement) return
+    if (e.key === 'ArrowLeft' && onPrev) {
+      e.preventDefault()
+      onPrev()
+    } else if (e.key === 'ArrowRight' && onNext) {
+      e.preventDefault()
+      onNext()
+    } else if (kind === 'image' && (e.key === '+' || e.key === '=')) {
+      e.preventDefault()
+      zoomBy(1.25)
+    } else if (kind === 'image' && e.key === '-') {
+      e.preventDefault()
+      zoomBy(1 / 1.25)
+    } else if (kind === 'image' && e.key === '0') {
+      e.preventDefault()
+      applyZoom(1)
+    } else {
+      return
     }
-  }, [onClose, onPrev, onNext, kind, zoomBy, applyZoom])
-
-  if (!mounted) return null
+    e.stopPropagation()
+  }
 
   const hasNav = !!(onPrev && onNext && total && total > 1)
   const isImage = kind === 'image'
@@ -246,20 +240,40 @@ export function Lightbox({
     toast.success('Downloading image — check your downloads')
   }
 
-  // Portal to body so the lightbox escapes the chat pane's stacking context
-  return createPortal(
-    <div
-      className="animate-in fade-in fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/90 p-4 backdrop-blur-sm duration-150"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label={kind === 'video' ? 'Video player' : 'Image viewer'}
-      onKeyDown={(e) => {
-        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') e.stopPropagation()
-      }}
-      onTouchStart={onTouchStart}
-      onTouchEnd={onTouchEnd}
-    >
+  // Radix supplies modal focus containment, Escape and background scroll lock.
+  return (
+    <Dialog.Root open onOpenChange={(open) => { if (!open) onClose() }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/90 backdrop-blur-sm" />
+        <Dialog.Content
+          className="animate-in fade-in fixed inset-0 z-[101] flex flex-col items-center justify-center p-4 duration-150"
+          aria-describedby={undefined}
+          onClick={(e) => {
+            e.stopPropagation()
+            if (e.target === e.currentTarget) onClose()
+          }}
+          onKeyDown={onKey}
+          onEscapeKeyDown={(e) => e.stopPropagation()}
+          onOpenAutoFocus={(e) => {
+            openerRef.current =
+              document.activeElement instanceof HTMLElement ? document.activeElement : null
+            if (closeRef.current) {
+              e.preventDefault()
+              closeRef.current.focus({ preventScroll: true })
+            }
+          }}
+          onCloseAutoFocus={(e) => {
+            if (openerRef.current?.isConnected) {
+              e.preventDefault()
+              openerRef.current.focus({ preventScroll: true })
+            }
+          }}
+          onTouchStart={onTouchStart}
+          onTouchEnd={onTouchEnd}
+        >
+          <Dialog.Title className="sr-only">
+            {kind === 'video' ? 'Video player' : kind === 'audio' ? 'Audio player' : 'Image viewer'}
+          </Dialog.Title>
       {/* Toolbar */}
       <div
         className="animate-in fade-in slide-in-from-top-2 absolute right-4 top-4 z-10 flex items-center gap-2 duration-200"
@@ -318,14 +332,14 @@ export function Lightbox({
         >
           <Download className="h-5 w-5" />
         </a>
-        <button
-          onClick={onClose}
+        <Dialog.Close
+          ref={closeRef}
           aria-label="Close viewer"
           title="Close"
           className="flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20"
         >
           <X className="h-5 w-5" />
-        </button>
+        </Dialog.Close>
       </div>
 
       {/* Prev / next edge buttons */}
@@ -358,7 +372,7 @@ export function Lightbox({
 
       {/* Media stage — owns wheel zoom + drag pan */}
       <div
-        ref={stageRef}
+        ref={setStage}
         className="flex max-h-full max-w-full touch-none items-center justify-center overflow-hidden px-10 sm:px-16"
         onClick={(e) => e.stopPropagation()}
         onPointerDown={isImage ? onPanPointerDown : undefined}
@@ -449,7 +463,8 @@ export function Lightbox({
           </p>
         </div>
       )}
-    </div>,
-    document.body
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }

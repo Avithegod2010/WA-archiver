@@ -334,6 +334,15 @@ export const strings = {
   'shell.toast.starFailed': 'Could not update star',
 
   /* App shell — import toasts */
+  'importDestination.title': 'Import WhatsApp export',
+  'importDestination.description': 'Choose a WhatsApp ZIP with media or a plain TXT transcript.',
+  'importDestination.device': 'Stays on this device',
+  'importDestination.server': 'Uploads to your self-hosted server',
+  'importDestination.resolving': 'Checking the import destination…',
+  'importDestination.guide': 'How to export chats on Android or iPhone',
+  'importDestination.confirm': 'Upload these files?',
+  'importDestination.upload': 'Upload to server',
+  'importDestination.files': 'Selected files: {count}',
   'shell.import.progressOf': 'Importing {index} of {total}...',
   'shell.import.progressFile': 'Importing {name}...',
   'shell.import.doneMessages': 'Imported {count} messages',

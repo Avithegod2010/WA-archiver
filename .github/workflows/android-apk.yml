@@ -40,12 +40,15 @@ on:
 permissions:
   contents: write
 
+# Serialize publication for the same ref, without cancelling a partial upload.
+concurrency:
+  group: wa-android-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
-  # The certificate fingerprint of the official signing identity. Fill this
-  # once (see docs/launch-checklist.md) so an accidental re-key fails the
-  # build instead of silently shipping an incompatible update. Empty = skip
-  # the pin, but the signing report is always printed and attached.
-  EXPECTED_CERT_SHA256: ''
+  GITLEAKS_VERSION: '8.30.1'
+  EXPECTED_APK_CERT_SHA256: ${{ vars.EXPECTED_APK_CERT_SHA256 }}
+  EXPECTED_AAB_CERT_SHA256: ${{ vars.EXPECTED_AAB_CERT_SHA256 }}
 
 jobs:
   apk:
@@ -61,6 +64,7 @@ jobs:
           # Full history + tags — version-code monotonicity and the release
           # "Full changelog" compare link need previous tags.
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -119,7 +123,7 @@ jobs:
             echo "No previous tag — versionCode $CUR accepted"
           fi
 
-      - name: Prepare signing key (tag builds only)
+      - name: Prepare signing key and validate signer pins
         if: startsWith(github.ref, 'refs/tags/v') || inputs.signed_release
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -127,6 +131,15 @@ jobs:
           KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
         run: |
           set -euo pipefail
+          for pin in EXPECTED_APK_CERT_SHA256 EXPECTED_AAB_CERT_SHA256; do
+            fingerprint="${!pin}"
+            fingerprint="${fingerprint//:/}"
+            if ! [[ "$fingerprint" =~ ^[a-fA-F0-9]{64}$ ]]; then
+              echo "::error::Set $pin to the independently verified signing certificate SHA-256; see docs/launch-checklist.md"
+              exit 1
+            fi
+            printf '%s=%s\n' "$pin" "${fingerprint,,}" >> "$GITHUB_ENV"
+          done
           if [ -z "${KEYSTORE_B64}" ] || [ -z "${KEYSTORE_PASSWORD}" ] || [ -z "${KEYSTORE_ALIAS}" ]; then
             echo "::error::Release signing secrets are missing (KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEYSTORE_ALIAS). Refusing to build a release APK without the official signing identity."
             exit 1
@@ -173,35 +186,30 @@ jobs:
             fi
 
             mkdir -p signing-report
-            for f in "${APKS[@]}"; do
-              base=$(basename "$f")
-              # Debug-signed artifacts must never be published as a release.
-              if "$APKSIGNER" verify --print-certs "$f" | grep -qi 'Android Debug'; then
-                echo "::error::$base is debug-signed — aborting the release"
+            # Require the expected set: a quiet ABI omission is a failed release.
+            for variant in arm64-v8a armeabi-v7a x86_64 universal; do
+              f="$SRC_DIR/app-$variant-release.apk"
+              [[ -s "$f" ]] || { echo "::error::Missing APK for $variant"; exit 1; }
+              base="${f##*/}"
+              report="signing-report/${base}.txt"
+              "$APKSIGNER" verify --print-certs "$f" > "$report"
+              if grep -qi 'Android Debug' "$report"; then
+                echo "::error::$base is debug-signed"
                 exit 1
               fi
-              "$APKSIGNER" verify --print-certs "$f" > "signing-report/${base}.txt"
-              CERT_SHA=$("$APKSIGNER" verify --print-certs "$f" | grep -oP 'SHA-256 digest: \K[0-9a-f]+' | head -1)
-              if [ -z "$CERT_SHA" ]; then
-                echo "::error::$base has no readable signing certificate"
+              mapfile -t certs < <(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$/\1/p' "$report")
+              if [[ "${#certs[@]}" -ne 1 || "${certs[0],,}" != "$EXPECTED_APK_CERT_SHA256" ]]; then
+                echo "::error::$base does not have exactly one signer matching the APK fingerprint"
                 exit 1
               fi
-              if [ -n "${EXPECTED_CERT_SHA256}" ] && [ "$CERT_SHA" != "${EXPECTED_CERT_SHA256}" ]; then
-                echo "::error::$base signed by $CERT_SHA, expected $EXPECTED_CERT_SHA256 — refusing to publish"
-                exit 1
-              fi
-              variant=${base#app-}
-              variant=${variant%.apk}
-              cp "$f" "apk-out/WA-Archiver-${REL_TAG}-${variant}.apk"
+              cp "$f" "apk-out/WA-Archiver-${REL_TAG}-${variant}-release.apk"
             done
+            [[ "${#APKS[@]}" -eq 4 ]] || { echo "::error::Unexpected APK variants"; exit 1; }
 
             AAB_SRC=android/app/build/outputs/bundle/release/app-release.aab
-            if [ -f "$AAB_SRC" ]; then
-              cp "$AAB_SRC" "apk-out/WA-Archiver-${REL_TAG}-release.aab"
-            else
-              echo "::error::No signed .aab produced"
-              exit 1
-            fi
+            [[ -s "$AAB_SRC" ]] || { echo "::error::No signed .aab produced"; exit 1; }
+            java scripts/VerifyAabSigner.java "$AAB_SRC" "$EXPECTED_AAB_CERT_SHA256" | tee signing-report/bundle.txt
+            cp "$AAB_SRC" "apk-out/WA-Archiver-${REL_TAG}-release.aab"
 
             # SBOM for the web bundle (CycloneDX, free/open-source generator).
             npm install --package-lock-only --ignore-scripts --silent
@@ -217,6 +225,19 @@ jobs:
           ( cd apk-out && sha256sum * > SHA256SUMS.txt )
           cat apk-out/SHA256SUMS.txt
           echo "dir=apk-out" >> "$GITHUB_OUTPUT"
+
+      - name: Install pinned Gitleaks
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.signed_release
+        run: bash scripts/install-gitleaks.sh
+
+      - name: Scan exact signed release artifacts
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.signed_release
+        env:
+          GITLEAKS_BIN: ${{ runner.temp }}/gitleaks
+        run: |
+          set -euo pipefail
+          bash scripts/scan-release-artifacts.sh apk-out/*
+          ( cd apk-out && sha256sum --strict --check SHA256SUMS.txt )
 
       # Tag builds: pull the body of this version's section out of
       # CHANGELOG.md (Keep-a-Changelog: "## [1.4.0] — 2026-10-19" … until the
@@ -252,35 +273,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -e
+          set -euo pipefail
           APK_DIR="${{ steps.apk.outputs.dir }}"
-          # Signed dry run: never create or modify a GitHub Release.
+          # Signed dry runs are verified but never create or update a release.
           if [[ "$SIGNED_RELEASE" == "true" && "$GITHUB_REF" != refs/tags/v* ]]; then
-            echo "Signed dry run — signed APK/AAB are available as workflow artifacts only; no release created."
+            echo "Signed dry run — signed APK/AAB are available as workflow artifacts only."
             exit 0
           fi
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              # Re-run of a partially failed tag workflow: replace assets and
-              # notes atomically instead of failing on "release already exists".
-              gh release upload "$TAG" "$APK_DIR"/* --clobber
-              if [[ -s release-notes.md ]]; then
-                gh release edit "$TAG" --title "WA Archiver $TAG" --notes-file release-notes.md
-              else
-                gh release edit "$TAG" --title "WA Archiver $TAG" --generate-notes
-              fi
-            elif [[ -s release-notes.md ]]; then
-              gh release create "$TAG" \
-                --title "WA Archiver $TAG" \
-                --notes-file release-notes.md \
-                "$APK_DIR"/*
-            else
-              gh release create "$TAG" \
-                --title "WA Archiver $TAG" \
-                --generate-notes \
-                "$APK_DIR"/*
-            fi
+            bash scripts/publish-stable-release.sh "${GITHUB_REF#refs/tags/}" "$APK_DIR" release-notes.md
           else
             TAG="latest"
             TITLE="Latest APK (auto-build, debug-signed)"
@@ -313,5 +314,14 @@ jobs:
         with:
           name: whatsapp-viewer-apk
           path: apk-out
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload signing verification report
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.signed_release
+        uses: actions/upload-artifact@v7
+        with:
+          name: wa-archiver-signing-report
+          path: signing-report
           if-no-files-found: error
           retention-days: 7

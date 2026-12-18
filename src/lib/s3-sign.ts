@@ -1,3 +1,4 @@
+import { requestTimeoutSignal } from './request-signals'
 /**
  * AWS Signature V4 (SigV4) signer for the S3 storage adapter.
  *
@@ -66,6 +67,7 @@ export interface S3RequestOptions {
   query?: Record<string, string>
   /** Override the Content-Type header (defaults: json for PUT). */
   contentType?: string
+  requestSignal?: (timeoutMs: number) => AbortSignal
 }
 
 /** Build the endpoint URL for a bucket (path-style vs virtual-hosted). */
@@ -153,7 +155,7 @@ export async function s3SignedFetch(
           : {}),
     },
     body: opts.body as BodyInit | undefined,
-    signal: AbortSignal.timeout(120_000),
+    signal: opts.requestSignal?.(120_000) ?? requestTimeoutSignal(120_000),
   })
 }
 
@@ -184,6 +186,7 @@ export async function s3MultipartUploadStrings(
     payload: string
     partSizeBytes?: number
     onProgress?: (uploadedBytes: number, totalBytes: number) => void
+    requestSignal?: (timeoutMs: number) => AbortSignal
   }
 ): Promise<void> {
   const baseUrl = s3BucketUrl(creds)
@@ -192,6 +195,7 @@ export async function s3MultipartUploadStrings(
 
   // 1 — CreateMultipartUpload
   const createRes = await s3SignedFetch(creds, {
+    requestSignal: opts.requestSignal,
     method: 'POST',
     baseUrl,
     key: opts.key,
@@ -216,6 +220,7 @@ export async function s3MultipartUploadStrings(
     for (let start = 0; start < size; start += partSize) {
       const chunk = opts.payload.slice(start, Math.min(start + partSize, size))
       const res = await s3SignedFetch(creds, {
+        requestSignal: opts.requestSignal,
         method: 'PUT',
         baseUrl,
         key: opts.key,
@@ -246,6 +251,7 @@ export async function s3MultipartUploadStrings(
         .join('') +
       '</CompleteMultipartUpload>'
     const doneRes = await s3SignedFetch(creds, {
+      requestSignal: opts.requestSignal,
       method: 'POST',
       baseUrl,
       key: opts.key,
@@ -264,8 +270,10 @@ export async function s3MultipartUploadStrings(
       )
     }
   } catch (err) {
-    // Never leave orphan parts behind.
+    // Best-effort teardown of this known upload ID only. An already-aborted
+    // upload signal would suppress cleanup; give DELETE its own short budget.
     await s3SignedFetch(creds, {
+      requestSignal: () => requestTimeoutSignal(5_000),
       method: 'DELETE',
       baseUrl,
       key: opts.key,
