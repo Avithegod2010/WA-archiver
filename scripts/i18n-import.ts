@@ -1,5 +1,5 @@
 /**
- * i18n:import — apply Weblate-translated JSON files (locales/{hi,ur,mr,ta}.json)
+ * i18n:import — apply Weblate-translated JSON files (locales/{hi,ur,mr,ta,id}.json)
  * back into the TypeScript locale sources (src/lib/locales/*.ts).
  *
  * Flow after merging a Weblate pull request:
@@ -8,11 +8,11 @@
  *   3. bun run lint
  *   4. commit src/lib/locales/*.ts (and the JSON, if Weblate didn't)
  *
- * Only the four translation files are regenerated — en.ts is the source
+ * Only the translation files are regenerated — en.ts is the source
  * of truth and stays hand-edited. Values are JSON-escaped, so Devanagari,
  * Nastaliq (RTL), Tamil and quotes survive round-trips safely.
  *
- * Usage: bun scripts/i18n-import.ts [locale ...]   (default: hi ur mr ta)
+ * Usage: bun scripts/i18n-import.ts [locale ...]   (default: hi ur mr ta id)
  */
 
 import { readFileSync } from 'node:fs'
@@ -20,7 +20,7 @@ import { join } from 'node:path'
 
 import { strings as en } from '../src/lib/locales/en'
 
-const TARGETS = ['hi', 'ur', 'mr', 'ta']
+const TARGETS = ['hi', 'ur', 'mr', 'ta', 'id']
 const args = process.argv.slice(2)
 const codes = args.length ? args : TARGETS
 const ROOT = process.cwd()
@@ -29,6 +29,7 @@ const enKeys = Object.keys(en).sort()
 
 // Header comment per locale (kept in sync with the hand-written files).
 const HEADERS: Record<string, string> = {
+  id: 'Bahasa Indonesia — terjemahan disinkronkan dengan JSON Weblate.',
   hi: 'हिन्दी strings — mirrors en.ts 1:1 (Record<TranslationKey, string>,\n * so a missing/extra key fails typecheck). Kept short and natural;\n * the app name stays "WA Archiver".\n *\n * ⚙ MAINTAINED VIA WEBLATE — edit at hosted.weblate.org, then run\n * `bun run i18n:import`. Do not hand-edit; regenerate instead.',
   ur: 'اردو strings — mirrors en.ts 1:1 (Record<TranslationKey, string>,\n * so a missing/extra key fails typecheck). ur is rendered RTL.\n *\n * ⚙ MAINTAINED VIA WEBLATE — edit at hosted.weblate.org, then run\n * `bun run i18n:import`. Do not hand-edit; regenerate instead.',
   mr: 'मराठी strings — mirrors en.ts 1:1 (Record<TranslationKey, string>,\n * so a missing/extra key fails typecheck). Kept short and natural;\n * the app name stays "WA Archiver".\n *\n * ⚙ MAINTAINED VIA WEBLATE — edit at hosted.weblate.org, then run\n * `bun run i18n:import`. Do not hand-edit; regenerate instead.',
