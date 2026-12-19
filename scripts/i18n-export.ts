@@ -18,8 +18,9 @@ import { strings as hi } from '../src/lib/locales/hi'
 import { strings as ur } from '../src/lib/locales/ur'
 import { strings as mr } from '../src/lib/locales/mr'
 import { strings as ta } from '../src/lib/locales/ta'
+import { strings as ptBR } from '../src/lib/locales/pt-BR'
 
-const LOCALES: Record<string, Record<string, string>> = { en, hi, ur, mr, ta }
+const LOCALES: Record<string, Record<string, string>> = { en, hi, ur, mr, ta, 'pt-BR': ptBR }
 const OUT_DIR = join(process.cwd(), 'locales')
 
 const enKeys = Object.keys(en).sort()
