@@ -2,7 +2,7 @@
  * i18n groundwork (C1 #14) — tiny, dependency-free translation layer.
  *
  * Design (mirrors app-theme.ts / display.ts conventions):
- *   • Two locales, `en` (source of truth) + `hi`, as flat string maps in
+ *   • Locales use flat string maps (with `en` as the source of truth) in
  *     src/lib/locales/*.ts with compile-time 1:1 key parity.
  *   • Persisted per device under `wa-viewer:locale` (same key style as
  *     every other viewer pref).
@@ -19,8 +19,9 @@ import { strings as hiStrings } from './locales/hi'
 import { strings as urStrings } from './locales/ur'
 import { strings as mrStrings } from './locales/mr'
 import { strings as taStrings } from './locales/ta'
+import { strings as frStrings } from './locales/fr'
 
-export type Locale = 'en' | 'hi' | 'ur' | 'mr' | 'ta'
+export type Locale = 'en' | 'hi' | 'ur' | 'mr' | 'ta' | 'fr'
 
 export interface LocaleMeta {
   code: Locale
@@ -36,6 +37,7 @@ export const LOCALES: LocaleMeta[] = [
   { code: 'ur', label: 'اردو', dir: 'rtl' },
   { code: 'mr', label: 'मराठी', dir: 'ltr' },
   { code: 'ta', label: 'தமிழ்', dir: 'ltr' },
+  { code: 'fr', label: 'Français', dir: 'ltr' },
 ]
 
 const STRINGS: Record<Locale, Record<TranslationKey, string>> = {
@@ -44,6 +46,7 @@ const STRINGS: Record<Locale, Record<TranslationKey, string>> = {
   ur: urStrings,
   mr: mrStrings,
   ta: taStrings,
+  fr: frStrings,
 }
 
 const DEFAULT_LOCALE: Locale = 'en'
